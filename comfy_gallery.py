@@ -7,10 +7,11 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import urllib
 from datetime import datetime
-from PIL import Image, PngImagePlugin
+from PIL import Image, PngImagePlugin, ImageDraw
 
 import importlib
 import requests
@@ -29,7 +30,9 @@ NO_BROWSER = False
 PURGE_CACHE = False
 
 # GENERAL GLOBALS
-ALLOWED_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+VIDEO_EXTENSIONS = [".mp4"]
+ALLOWED_EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS
 CP_FILE = 'web'+os.sep+'extensions'+os.sep+'core'+os.sep+'colorPalette.js'
 DB_CACHED = False
 IMAGE_PATHS = [
@@ -158,6 +161,40 @@ def format_bytes(size_bytes):
             return f"{size:.1f} {unit}"
         size /= 1024.0
 
+def is_image_extension(extension):
+    return extension.lower() in IMAGE_EXTENSIONS
+
+def is_video_extension(extension):
+    return extension.lower() in VIDEO_EXTENSIONS
+
+def is_video_path(path):
+    _, extension = os.path.splitext(path)
+    return is_video_extension(extension)
+
+def get_ffmpeg_path():
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        return ffmpeg
+
+    venv_bin = os.path.dirname(sys.executable)
+    candidates = [
+        os.path.join(venv_bin, "ffmpeg"),
+        os.path.join(venv_bin, "ffmpeg.exe"),
+    ]
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+
+    try:
+        import imageio_ffmpeg
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        if ffmpeg and os.path.exists(ffmpeg):
+            return ffmpeg
+    except Exception:
+        pass
+
+    return None
+
 def build_image_info(full_path, relative_path):
     try:
         stat_info = os.stat(full_path)
@@ -165,6 +202,8 @@ def build_image_info(full_path, relative_path):
         return None
 
     _, extension = os.path.splitext(relative_path)
+    extension = extension.lower()
+    is_video = is_video_extension(extension)
     mtime = int(stat_info.st_mtime)
     return {
         "path": relative_path.replace("\\", "/"),
@@ -172,7 +211,9 @@ def build_image_info(full_path, relative_path):
         "size": format_bytes(stat_info.st_size),
         "mtime": mtime,
         "mtime_text": datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M"),
-        "ext": extension.lower()
+        "ext": extension,
+        "is_video": is_video,
+        "media_type": "video" if is_video else "image"
     }
 
 def get_paths(category, path):
@@ -232,23 +273,87 @@ def get_paths(category, path):
 
     return json.dumps(result)
 
+def generate_video_placeholder(width=400, height=225):
+    image = Image.new("RGB", (width, height), color=(32, 32, 32))
+    draw = ImageDraw.Draw(image)
+    triangle = [
+        (int(width * 0.42), int(height * 0.32)),
+        (int(width * 0.42), int(height * 0.68)),
+        (int(width * 0.7), int(height * 0.5))
+    ]
+    draw.polygon(triangle, fill=(225, 225, 225))
+    draw.rectangle([2, 2, width - 3, height - 3], outline=(70, 70, 70), width=2)
+    output_buffer = io.BytesIO()
+    image.save(output_buffer, "JPEG", quality=85)
+    placeholder_bytes = output_buffer.getvalue()
+    output_buffer.close()
+    return placeholder_bytes
+
+def build_video_thumbnail(full_path, thumbnail_path):
+    ffmpeg = get_ffmpeg_path()
+    if ffmpeg:
+        try:
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-ss", "00:00:00",
+                    "-i", full_path,
+                    "-frames:v", "1",
+                    "-vf", "scale=if(gt(iw,ih),400,-1):if(gt(iw,ih),-1,400)",
+                    "-q:v", "4",
+                    thumbnail_path
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+        except Exception:
+            pass
+
+    if os.path.exists(thumbnail_path):
+        with open(thumbnail_path, "rb") as thumbnail_file:
+            return thumbnail_file.read()
+
+    placeholder = generate_video_placeholder()
+    with open(thumbnail_path, "wb") as thumbnail_file:
+        thumbnail_file.write(placeholder)
+    return placeholder
+
 def compress_image(category, path):
     full_path = get_full_path(category, path)
     if full_path:
-        with open(full_path, "rb") as image_file:
-            image_data = image_file.read()
-        
+        _, extension = os.path.splitext(full_path)
+        is_video = is_video_extension(extension)
+        try:
+            stat_info = os.stat(full_path)
+        except OSError:
+            return b''
+
+        if is_video:
+            hash_input = f"{full_path}-{stat_info.st_size}-{stat_info.st_mtime}".encode("utf-8")
+            thumbnail_extension = ".jpg"
+        else:
+            with open(full_path, "rb") as image_file:
+                image_data = image_file.read()
+            hash_input = image_data
+            thumbnail_extension = extension
+
         thumbnail_filename = os.path.basename(full_path)
-        thumbnail_extension = os.path.splitext(thumbnail_filename)[1]
-        hash_object = hashlib.sha256(image_data)
+        thumbnail_root, _ = os.path.splitext(thumbnail_filename)
+        thumbnail_base = thumbnail_root if is_video else thumbnail_filename
+        hash_object = hashlib.sha256(hash_input)
         hash_hex = hash_object.hexdigest()
         cleaned_hash = re.sub(r"[^a-zA-Z0-9]", "", hash_hex)
-        thumbnail_filename = f"{thumbnail_filename}_{cleaned_hash}{thumbnail_extension}"
+        thumbnail_filename = f"{thumbnail_base}_{cleaned_hash}{thumbnail_extension}"
         thumbnail_path = os.path.join(THUMBNAIL_DIRECTORY, thumbnail_filename)
 
         if os.path.exists(thumbnail_path):
             with open(thumbnail_path, "rb") as thumbnail_file:
                 return thumbnail_file.read()
+
+        if is_video:
+            return build_video_thumbnail(full_path, thumbnail_path)
 
         try:
         
@@ -320,7 +425,7 @@ async def search_images(request):
                 for root, _, files in os.walk(base_path):
                     for file in files:
                         file_path = os.path.join(root, file)
-                        if is_valid_image(file_path):
+                        if is_valid_media(file_path):
                             matched_objects = search_query_in_filename(file, search_query) or search_query_in_workflow(file_path, search_query)
                             if matched_objects:
                                 relative_path = os.path.relpath(file_path, base_path)
@@ -335,13 +440,15 @@ async def search_images(request):
                                     "mtime": image_info["mtime"],
                                     "mtime_text": image_info["mtime_text"],
                                     "ext": image_info["ext"],
+                                    "is_video": image_info["is_video"],
+                                    "media_type": image_info["media_type"],
                                     "matched": matched_objects[1][1] if len(matched_objects) > 1 and len(matched_objects[1]) > 1 else matched_objects,
                                 }
                                 results["images"].append(result)
 
         return results
 
-    def is_valid_image(file_path):
+    def is_valid_media(file_path):
         _, extension = os.path.splitext(file_path)
         return extension.lower() in ALLOWED_EXTENSIONS
 
@@ -354,6 +461,8 @@ async def search_images(request):
 
     def search_query_in_workflow(file_path, search_query):
         matched_objects = []
+        if is_video_path(file_path):
+            return matched_objects
         try:
             image = Image.open(file_path)
             workflow = image.text.get("workflow")
@@ -432,7 +541,9 @@ async def get_workflow(request):
     category = urllib.parse.unquote(category) if category else None
     path = urllib.parse.unquote(path) if path else None
     full_path = get_full_path(category, path)
-    
+    if not full_path or is_video_path(full_path):
+        return web.Response(text=json.dumps({}, indent=4), content_type='text/plain')
+
     image = Image.open(full_path)
     
     workflow = {}
@@ -464,6 +575,11 @@ if __name__ == "__main__":
         pass
     
     cstr("Starting ComfyUI Gallery ...").msg.print()
+    ffmpeg_path = get_ffmpeg_path()
+    if ffmpeg_path:
+        cstr(f"FFmpeg detected at {cstr.color.BOLD}{ffmpeg_path}{cstr.color.END}").msg.print()
+    else:
+        cstr("FFmpeg not detected. Video thumbnails will use the placeholder image.").warning.print()
        
     # CLI Arguments
         
@@ -1045,6 +1161,21 @@ if __name__ == "__main__":
                 transition: transform .2s ease;
             }
 
+            .gallery-thumb.video-thumb::after {
+                content: '';
+                position: absolute;
+                left: 50%;
+                top: 50%;
+                transform: translate(-35%, -50%);
+                width: 0;
+                height: 0;
+                border-top: 14px solid transparent;
+                border-bottom: 14px solid transparent;
+                border-left: 22px solid rgba(255,255,255,0.85);
+                filter: drop-shadow(0 2px 6px rgba(0,0,0,0.6));
+                pointer-events: none;
+            }
+
             .gallery-image-container:hover .gallery-thumb img {
                 transform: scale(1.05);
             }
@@ -1273,6 +1404,10 @@ if __name__ == "__main__":
                 cursor: grab;
             }
 
+            .image-modal-canvas.video-mode {
+                cursor: default;
+            }
+
             .image-modal-canvas.dragging {
                 cursor: grabbing;
             }
@@ -1281,6 +1416,12 @@ if __name__ == "__main__":
                 max-width: none;
                 max-height: none;
                 transform-origin: center center;
+            }
+
+            #modal-video {
+                max-width: 100%;
+                max-height: 100%;
+                display: none;
             }
 
             .image-modal-meta {
@@ -1541,6 +1682,7 @@ if __name__ == "__main__":
                 <div class="image-modal-body">
                     <div class="image-modal-canvas" id="modal-canvas">
                         <img id="modal-image" src="#" alt="#" draggable="false">
+                        <video id="modal-video" controls preload="metadata"></video>
                     </div>
                     <aside class="image-modal-meta">
                         <h4 id="modal-title">Image</h4>
@@ -1585,6 +1727,7 @@ if __name__ == "__main__":
                 imageModal = document.getElementById("image-modal"),
                 modalCanvas = document.getElementById("modal-canvas"),
                 modalImage = document.getElementById("modal-image"),
+                modalVideo = document.getElementById("modal-video"),
                 modalTitle = document.getElementById("modal-title"),
                 modalPath = document.getElementById("modal-path"),
                 modalSize = document.getElementById("modal-size"),
@@ -1763,6 +1906,7 @@ if __name__ == "__main__":
                                                 <option value="jpg">JPG/JPEG</option>
                                                 <option value="webp">WEBP</option>
                                                 <option value="gif">GIF</option>
+                                                <option value="mp4">MP4</option>
                                             </select>
                                         </div>
                                     </div>
@@ -1952,6 +2096,8 @@ if __name__ == "__main__":
                     }
                     var imageCategory = image.category;
                     var filename = image.path.split("/").pop();
+                    var isVideo = image.is_video === true;
+                    var thumbClass = isVideo ? 'gallery-thumb video-thumb' : 'gallery-thumb';
 
                     var sizeText = image.size ? image.size : formatBytes(image.size_bytes);
                     var mtimeText = image.mtime_text ? image.mtime_text : formatTimestamp(image.mtime);
@@ -1963,7 +2109,7 @@ if __name__ == "__main__":
                     }
 
                     imagesHtml += '<div id="image-container-' + i + '" class="gallery-image-container">';
-                    imagesHtml += '<div class="gallery-thumb"><img id="gen-image-' + i + '" class="gen-image-link" data-category="' + imageCategory + '" data-path="' + image.path + '" data-index="' + i + '" src="/get_image?category=' + imageCategory + '&path=' + image.path + '" alt="' + filename + '"></div>';
+                    imagesHtml += '<div class="' + thumbClass + '"><img id="gen-image-' + i + '" class="gen-image-link" data-category="' + imageCategory + '" data-path="' + image.path + '" data-index="' + i + '" src="/get_image?category=' + imageCategory + '&path=' + image.path + '" alt="' + filename + '"></div>';
                     imagesHtml += '<div class="gen-gallery-image-title" title="' + filename + '">' + filename + '</div>';
                     if (metaText) {
                         imagesHtml += '<div class="gen-gallery-image-meta" title="' + metaText + '">' + metaText + '</div>';
@@ -2075,6 +2221,11 @@ if __name__ == "__main__":
                 isModalOpen = false;
                 zoomState.dragging = false;
                 modalCanvas.classList.remove('dragging');
+                if (modalVideo) {
+                    modalVideo.pause();
+                    modalVideo.removeAttribute('src');
+                    modalVideo.load();
+                }
                 fadeOut(delContainer, 0.1);
                 fadeOut(imageModal, 0.1);
             }
@@ -2084,6 +2235,22 @@ if __name__ == "__main__":
                     return null;
                 }
                 return currentViewImages[currentModalIndex];
+            }
+
+            function isVideoMedia(image) {
+                return image && (image.is_video === true || image.media_type === 'video');
+            }
+
+            function isCurrentVideo() {
+                return isVideoMedia(getCurrentImage());
+            }
+
+            function setZoomEnabled(enabled) {
+                zoomInButton.disabled = !enabled;
+                zoomOutButton.disabled = !enabled;
+                zoomResetButton.disabled = !enabled;
+                zoomFitButton.disabled = !enabled;
+                modalCanvas.classList.toggle('video-mode', !enabled);
             }
 
             function updateNavButtons() {
@@ -2153,24 +2320,55 @@ if __name__ == "__main__":
                 var path = image.path;
                 var filename = path.split("/").pop();
                 var typeText = image.ext ? image.ext.replace('.', '').toUpperCase() : '';
+                var isVideo = isVideoMedia(image);
 
-                modalImage.src = category + '/' + path;
                 modalTitle.textContent = filename;
                 modalPath.textContent = path;
                 modalSize.textContent = image.size ? image.size : formatBytes(image.size_bytes);
                 modalMtime.textContent = image.mtime_text ? image.mtime_text : formatTimestamp(image.mtime);
-                modalType.textContent = typeText;
                 modalCounter.textContent = (currentModalIndex + 1) + ' / ' + currentViewImages.length;
                 modalDimensions.textContent = 'Loading...';
                 updateNavButtons();
                 updateMatchedMeta(image);
-                fetchWorkflowSummary(category, path);
                 resetZoom();
+                setZoomEnabled(!isVideo);
 
-                modalImage.onload = function() {
-                    modalDimensions.textContent = modalImage.naturalWidth + ' x ' + modalImage.naturalHeight;
-                    fitZoom();
-                };
+                if (isVideo) {
+                    modalImage.style.display = 'none';
+                    modalImage.onload = null;
+                    modalVideo.style.display = 'block';
+                    modalVideo.src = category + '/' + path;
+                    modalVideo.load();
+                    modalVideo.onloadedmetadata = function() {
+                        if (modalVideo.videoWidth && modalVideo.videoHeight) {
+                            modalDimensions.textContent = modalVideo.videoWidth + ' x ' + modalVideo.videoHeight;
+                        } else {
+                            modalDimensions.textContent = 'Unknown';
+                        }
+                    };
+                    modalVideo.onerror = function() {
+                        modalDimensions.textContent = 'Unknown';
+                    };
+                    modalType.textContent = typeText || 'MP4';
+                    modalWorkflow.textContent = 'None';
+                    copyWorkflowBtn.disabled = true;
+                } else {
+                    modalVideo.pause();
+                    modalVideo.removeAttribute('src');
+                    modalVideo.load();
+                    modalVideo.style.display = 'none';
+                    modalVideo.onloadedmetadata = null;
+                    modalImage.style.display = 'block';
+                    modalImage.src = category + '/' + path;
+                    modalType.textContent = typeText;
+                    copyWorkflowBtn.disabled = false;
+                    fetchWorkflowSummary(category, path);
+
+                    modalImage.onload = function() {
+                        modalDimensions.textContent = modalImage.naturalWidth + ' x ' + modalImage.naturalHeight;
+                        fitZoom();
+                    };
+                }
             }
 
             function navigateModal(delta) {
@@ -2197,6 +2395,9 @@ if __name__ == "__main__":
             }
 
             function fitZoom() {
+                if (isCurrentVideo()) {
+                    return;
+                }
                 if (!modalCanvas || !modalImage.naturalWidth || !modalImage.naturalHeight) {
                     return;
                 }
@@ -2210,11 +2411,17 @@ if __name__ == "__main__":
             }
 
             function zoomIn() {
+                if (isCurrentVideo()) {
+                    return;
+                }
                 zoomState.scale = Math.min(zoomState.scale * 1.1, 8);
                 applyZoom();
             }
 
             function zoomOut() {
+                if (isCurrentVideo()) {
+                    return;
+                }
                 zoomState.scale = Math.max(zoomState.scale / 1.1, 0.2);
                 applyZoom();
             }
@@ -2222,6 +2429,9 @@ if __name__ == "__main__":
             function copyWorkflow() {
                 var image = getCurrentImage();
                 if (!image) {
+                    return;
+                }
+                if (isVideoMedia(image)) {
                     return;
                 }
                 var category = image.category ? image.category : selectedCategory;
@@ -2332,6 +2542,9 @@ if __name__ == "__main__":
                 if (!isModalOpen) {
                     return;
                 }
+                if (isCurrentVideo()) {
+                    return;
+                }
                 e.preventDefault();
                 if (e.deltaY < 0) {
                     zoomIn();
@@ -2342,6 +2555,9 @@ if __name__ == "__main__":
 
             modalCanvas.addEventListener('mousedown', function(e) {
                 if (!isModalOpen) {
+                    return;
+                }
+                if (isCurrentVideo()) {
                     return;
                 }
                 if (e.button !== 0) {
