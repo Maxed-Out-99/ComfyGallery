@@ -148,6 +148,33 @@ def create_cors_middleware(allowed_origin: str):
 
     return cors_middleware
 
+def format_bytes(size_bytes):
+    size = float(size_bytes)
+    units = ["B", "KB", "MB", "GB", "TB"]
+    for unit in units:
+        if size < 1024.0 or unit == units[-1]:
+            if unit == "B":
+                return f"{int(size)} {unit}"
+            return f"{size:.1f} {unit}"
+        size /= 1024.0
+
+def build_image_info(full_path, relative_path):
+    try:
+        stat_info = os.stat(full_path)
+    except OSError:
+        return None
+
+    _, extension = os.path.splitext(relative_path)
+    mtime = int(stat_info.st_mtime)
+    return {
+        "path": relative_path.replace("\\", "/"),
+        "size_bytes": stat_info.st_size,
+        "size": format_bytes(stat_info.st_size),
+        "mtime": mtime,
+        "mtime_text": datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M"),
+        "ext": extension.lower()
+    }
+
 def get_paths(category, path):
     result = {
         "directories": [],
@@ -173,9 +200,12 @@ def get_paths(category, path):
                             relative_path = os.path.relpath(item_path, base_folder).replace("\\", "/")
                             result["directories"].append(relative_path)
                         else:
-                            if os.path.splitext(item)[1] in ['.png', '.webp', '.jpg', '.jpeg', '.gif']:
-                                image_relative_path = os.path.join(path, item).replace("\\", "/")
-                                result["images"].append(image_relative_path)
+                            extension = os.path.splitext(item)[1].lower()
+                            if extension in ALLOWED_EXTENSIONS:
+                                image_relative_path = os.path.join(path, item)
+                                image_info = build_image_info(item_path, image_relative_path)
+                                if image_info:
+                                    result["images"].append(image_info)
                 else:
                     for item in os.listdir(combined_path):
                         item_path = os.path.join(combined_path, item)
@@ -183,9 +213,12 @@ def get_paths(category, path):
                             relative_path = os.path.relpath(item_path, base_folder).replace("\\", "/")
                             result["directories"].append(relative_path)
                         else:
-                            if os.path.splitext(item)[1] in ['.png', '.webp', '.jpg', '.jpeg', '.gif']:
-                                image_relative_path = os.path.join(path, item).replace("\\", "/")
-                                result["images"].append(image_relative_path)
+                            extension = os.path.splitext(item)[1].lower()
+                            if extension in ALLOWED_EXTENSIONS:
+                                image_relative_path = os.path.join(path, item)
+                                image_info = build_image_info(item_path, image_relative_path)
+                                if image_info:
+                                    result["images"].append(image_info)
             except Exception as e:
                 cstr(f"There was an error with a path request for category `{category}` and path `{path}`").error.print()
                 print(e)
@@ -195,7 +228,7 @@ def get_paths(category, path):
         if result['directories']:
             result['directories'] = sorted(result['directories'])
         if result['images']:
-            result['images'] = sorted(result['images'])
+            result['images'] = sorted(result['images'], key=lambda image: image["path"].lower())
 
     return json.dumps(result)
 
@@ -282,17 +315,26 @@ async def search_images(request):
     def search_image_paths(search_query):
         results = {"images": []}
 
-        for path in IMAGE_PATHS:
-            if os.path.isdir(path):
-                for root, _, files in os.walk(path):
+        for base_path in IMAGE_PATHS:
+            if os.path.isdir(base_path):
+                for root, _, files in os.walk(base_path):
                     for file in files:
                         file_path = os.path.join(root, file)
                         if is_valid_image(file_path):
                             matched_objects = search_query_in_filename(file, search_query) or search_query_in_workflow(file_path, search_query)
                             if matched_objects:
+                                relative_path = os.path.relpath(file_path, base_path)
+                                image_info = build_image_info(file_path, relative_path)
+                                if not image_info:
+                                    continue
                                 result = {
-                                    "category": os.path.basename(path),
-                                    "path": os.path.relpath(file_path, path),
+                                    "category": os.path.basename(base_path),
+                                    "path": image_info["path"],
+                                    "size": image_info["size"],
+                                    "size_bytes": image_info["size_bytes"],
+                                    "mtime": image_info["mtime"],
+                                    "mtime_text": image_info["mtime_text"],
+                                    "ext": image_info["ext"],
                                     "matched": matched_objects[1][1] if len(matched_objects) > 1 and len(matched_objects[1]) > 1 else matched_objects,
                                 }
                                 results["images"].append(result)
@@ -872,10 +914,28 @@ if __name__ == "__main__":
             #image-gallery.content .gen-container .gen-content-subcontainer.gen-scroll { padding-top: 80px; height: 75vh; }
             
             .gen-gallery-container {
-                display: flex;
-                flex-wrap: wrap;
-                justify-content: space-evenly;
-                gap: 10px;
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+                gap: 14px;
+                align-items: start;
+            }
+
+            .gen-gallery-container.view-masonry {
+                display: block;
+                column-count: 4;
+                column-gap: 14px;
+            }
+
+            @media (max-width: 1200px) {
+                .gen-gallery-container.view-masonry { column-count: 3; }
+            }
+
+            @media (max-width: 900px) {
+                .gen-gallery-container.view-masonry { column-count: 2; }
+            }
+
+            @media (max-width: 600px) {
+                .gen-gallery-container.view-masonry { column-count: 1; }
             }
 
             #button-container {
@@ -887,6 +947,10 @@ if __name__ == "__main__":
                 background-color: rgba(65,65,65,0.5);
                 z-index: 9999;
                 line-height: 50px;
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                flex-wrap: wrap;
             }
             
             #button-container button {
@@ -939,27 +1003,58 @@ if __name__ == "__main__":
             .directory:hover { box-shadow: inset 0 0 20px var(--class-info-bg); color: var(--clip); }
 
             .gallery-image-container {
-                flex: 0 0 calc(25% - 10px);
-                max-width: 200px;
                 height: fit-content !important;
-                margin: 5px;
-                padding: 5px;
+                padding: 8px;
                 background-color: var(--class-info-bg);
-                border-radius: 5px;
+                border-radius: 8px;
                 border: 1px solid var(--border-color);
                 box-shadow: inset 0px 0px 10px var(--bg-color);
                 transition: transform .2s ease;
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+            }
+
+            .gen-gallery-container.view-masonry .gallery-image-container {
+                display: inline-flex;
+                flex-direction: column;
+                width: 100%;
+                margin-bottom: 14px;
+                break-inside: avoid;
             }
             
             .gallery-image-container:hover { transform: scale(1.05); box-shadow: 0 0 5px var(--clip); }
             
-            .gen-image-link { max-width: 200px; cursor: pointer; }
-                    
-            .gallery-image-container a img { 
-                max-width: 200px; 
-                cursor: pointer; 
+            .gen-image-link { cursor: pointer; }
+
+            .gallery-thumb {
+                position: relative;
+                width: 100%;
+                aspect-ratio: 1 / 1;
+                overflow: hidden;
+                border-radius: 6px;
                 border: 1px solid var(--border-color);
-                border-radius: 4px;
+                background-color: var(--bg-color);
+                box-shadow: inset 0px 0px 10px var(--bg-color);
+            }
+
+            .gallery-thumb img {
+                width: 100%;
+                height: 100%;
+                object-fit: cover;
+                transition: transform .2s ease;
+            }
+
+            .gallery-image-container:hover .gallery-thumb img {
+                transform: scale(1.05);
+            }
+
+            .gen-gallery-container.view-masonry .gallery-thumb {
+                aspect-ratio: auto;
+            }
+
+            .gen-gallery-container.view-masonry .gallery-thumb img {
+                height: auto;
             }
             
             .gen-gallery-image-title {
@@ -970,6 +1065,14 @@ if __name__ == "__main__":
                 padding-bottom: 5px;
                 overflow:hidden;
                 word-wrap: break-word;
+            }
+
+            .gen-gallery-image-meta {
+                font-size: 10px;
+                text-align: center;
+                opacity: 0.8;
+                padding-bottom: 4px;
+                line-height: 1.2;
             }
             
             #category-dropdown { display: inline-block !important; }
@@ -996,9 +1099,16 @@ if __name__ == "__main__":
                 box-shadow: 0 2px 2px rgba(0,0,0,0.2);
             }
             
+            .image-gallery-actions {
+                margin-left: auto;
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                flex-wrap: wrap;
+            }
+
             .image-gallery-search {
-                float: right;
-                margin-right: 10px;
+                margin-right: 0;
             }
             
             .image-gallery-search input {
@@ -1017,6 +1127,28 @@ if __name__ == "__main__":
             .image-gallery-search input:focus {
                 border-color: var(--clip);
                 opacity:1;
+            }
+
+            .image-gallery-controls {
+                display: flex;
+                gap: 8px;
+            }
+
+            .image-gallery-controls select {
+                padding: 5px;
+                border-radius: 6px;
+                font-size: 14px;
+                color: var(--main-text-color);
+                background-color: var(--bg-color);
+                border: 2px solid var(--fg-color);
+                opacity: 0.7;
+                transition: all .2s ease;
+            }
+
+            .image-gallery-controls select:focus {
+                border-color: var(--clip);
+                opacity: 1;
+                outline: none;
             }
                         
             /* NODE SEARCH */
@@ -1064,76 +1196,160 @@ if __name__ == "__main__":
                 box-shadow: inset 0 0 500px 250px rgb(0,0,0);
             }
             
-            #image-modal.view {
-                transition: all .3s ease;
-                display: block;
-                opacity: 1;
-            }
-            
             .image-modal-view {
                 position: fixed;
                 top: 50%;
                 left: 50%;
                 transform: translate(-50%, -50%);
-                max-width: 90%;
-                max-height: 90%;
-                padding: 20px;
+                width: 92vw;
+                height: 90vh;
+                padding: 16px;
                 background-color: var(--class-menu-bg);
                 box-shadow: 0 0 100px rgba(0,0,0,0.5);
-                border-radius: 10px;
+                border-radius: 12px;
                 z-index: 11000;
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
             }
-            
-            #modal-image {
-                max-width: 90vw;
-                max-height: 80vh;
+
+            .image-modal-toolbar {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
             }
-            
-            .image-modal-controls {
-                padding-top: 0;
-                padding-bottom: 20px;
+
+            .image-modal-toolbar .modal-group {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
             }
-            
-            .image-modal-image {
-                position: relative;
-            }
-            
-            #matched-object {
-                display: none;
-                position: absolute;
-                bottom: 0;
-                left: 0;
-                right: 0;
-                overflow: hidden;
-                max-height: fit-content;
-                height: 0;
-                border-top: 2px solid transparent;
-                background-color: transparent;
-                padding: 0;
-                transition: all .4s ease;
-            }
-            
-            #matched-object pre {
-                padding: 5px;
-                color: var(--main-text-color);
-            }
-            
-            .image-modal-image:hover #matched-object,
-            .image-modal-image:focus #matched-object {
-                overflow: auto;
-                height: 50%;
-                background-color: rgba(0,0,0,0.85);
-                border-top: 2px solid var(--border-color);
-            }
-            
-            .matched-header {
-                height: 20px
-                line-height: 20px;
-                background-color: var(--class-menu-bg);
-                color: var(--main-text-color);
-                padding: 5px 10px;
+
+            .image-modal-toolbar button {
+                padding: 6px 10px;
+                background-color: var(--gen-title);
+                border-radius: 6px;
+                border: 1px solid var(--bg-color);
+                font-size: 13px;
                 font-weight: bold;
-                border-bottom: 1px solid rgba(0,0,0,0.8);
+                color: var(--content-text-color);
+                cursor: pointer;
+            }
+
+            .image-modal-toolbar button:hover { border-color: var(--clip); }
+
+            .image-modal-toolbar button:disabled {
+                background-color: var(--class-menu-bg);
+                border: 1px solid var(--border-color);
+                color: var(--border-color);
+                cursor: default;
+            }
+
+            #modal-counter {
+                font-size: 12px;
+                opacity: 0.7;
+                margin-left: 4px;
+            }
+
+            .image-modal-body {
+                flex: 1;
+                display: flex;
+                gap: 12px;
+                min-height: 0;
+            }
+
+            .image-modal-canvas {
+                flex: 1;
+                position: relative;
+                background-color: rgba(0,0,0,0.6);
+                border-radius: 8px;
+                border: 1px solid var(--border-color);
+                overflow: hidden;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                cursor: grab;
+            }
+
+            .image-modal-canvas.dragging {
+                cursor: grabbing;
+            }
+
+            #modal-image {
+                max-width: none;
+                max-height: none;
+                transform-origin: center center;
+            }
+
+            .image-modal-meta {
+                width: 280px;
+                max-width: 32vw;
+                background-color: var(--class-info-bg);
+                border: 1px solid var(--border-color);
+                border-radius: 8px;
+                padding: 12px;
+                overflow-y: auto;
+            }
+
+            @media (max-width: 900px) {
+                .image-modal-body {
+                    flex-direction: column;
+                }
+
+                .image-modal-meta {
+                    width: 100%;
+                    max-width: none;
+                }
+            }
+
+            .image-modal-meta h4 {
+                margin: 0 0 10px 0;
+                font-size: 16px;
+                word-break: break-word;
+            }
+
+            .modal-meta-row {
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+                margin-bottom: 8px;
+                font-size: 12px;
+            }
+
+            .modal-meta-label {
+                text-transform: uppercase;
+                letter-spacing: 1px;
+                opacity: 0.7;
+                font-size: 10px;
+            }
+
+            .modal-meta-value {
+                word-break: break-word;
+            }
+
+            .modal-meta-block {
+                margin-top: 10px;
+                padding-top: 8px;
+                border-top: 1px solid rgba(255,255,255,0.1);
+            }
+
+            .modal-meta-block pre {
+                max-height: 180px;
+                overflow: auto;
+                white-space: pre-wrap;
+                word-break: break-word;
+                background-color: rgba(0,0,0,0.35);
+                padding: 8px;
+                border-radius: 6px;
+            }
+
+            .modal-meta-footer {
+                margin-top: 10px;
+                display: flex;
+                gap: 8px;
+                flex-wrap: wrap;
             }
             
             .del-confirm-block {
@@ -1155,9 +1371,20 @@ if __name__ == "__main__":
                 background-color: var(--image);
                 color: var(--fg-color);
             }
+
+            #copy-workflow-btn.active {
+                box-shadow: 0 0 10px var(--clip);
+            }
             
-            #copy-workflow-btn {
-                float: right;
+            #open-original-btn {
+                background-color: var(--cat-color);
+                color: var(--gen-title);
+            }
+
+            #modal-close-btn {
+                background-color: var(--class-menu-bg);
+                border-color: var(--border-color);
+                color: var(--content-text-color);
             }
             
             /* THEME PICKER */
@@ -1285,20 +1512,67 @@ if __name__ == "__main__":
             </div>
         </footer>
         
-        <div id="image-modal" onclick="fadeOut(this, 0.1);">
+        <div id="image-modal" onclick="closeModal();">
             <div class="image-modal-view" onclick="event.stopPropagation();">
-                <div class="image-modal-controls">
-                    <button id="del-image-btn">Delete Image</button>
-                    <div id="del-confirm-modal" class="del-confirm-block" style="display:none;">
-                        Are you sure? 
-                        <button id="del-confirm">Yes</button>
-                        <button id="del-abort">No</button>
+                <div class="image-modal-toolbar">
+                    <div class="modal-group">
+                        <button id="modal-prev-btn" disabled>Prev</button>
+                        <button id="modal-next-btn" disabled>Next</button>
+                        <span id="modal-counter">0 / 0</span>
                     </div>
-                    <button id="copy-workflow-btn">Copy Workflow</button>
+                    <div class="modal-group">
+                        <button id="zoom-out-btn">-</button>
+                        <button id="zoom-in-btn">+</button>
+                        <button id="zoom-reset-btn">Reset</button>
+                        <button id="zoom-fit-btn">Fit</button>
+                    </div>
+                    <div class="modal-group">
+                        <button id="open-original-btn">Open</button>
+                        <button id="copy-workflow-btn">Copy Workflow</button>
+                        <button id="del-image-btn">Delete</button>
+                        <button id="modal-close-btn">Close</button>
+                    </div>
                 </div>
-                <div class="image-modal-image">
-                    <a id="modal-link" href="#" target="_blank"><img id="modal-image" src="#" alt="#"></a>
-                    <div id="matched-object" style="display:none;"></div>
+                <div id="del-confirm-modal" class="del-confirm-block" style="display:none;">
+                    Are you sure? 
+                    <button id="del-confirm">Yes</button>
+                    <button id="del-abort">No</button>
+                </div>
+                <div class="image-modal-body">
+                    <div class="image-modal-canvas" id="modal-canvas">
+                        <img id="modal-image" src="#" alt="#" draggable="false">
+                    </div>
+                    <aside class="image-modal-meta">
+                        <h4 id="modal-title">Image</h4>
+                        <div class="modal-meta-row">
+                            <div class="modal-meta-label">Path</div>
+                            <div class="modal-meta-value" id="modal-path"></div>
+                        </div>
+                        <div class="modal-meta-row">
+                            <div class="modal-meta-label">Size</div>
+                            <div class="modal-meta-value" id="modal-size"></div>
+                        </div>
+                        <div class="modal-meta-row">
+                            <div class="modal-meta-label">Modified</div>
+                            <div class="modal-meta-value" id="modal-mtime"></div>
+                        </div>
+                        <div class="modal-meta-row">
+                            <div class="modal-meta-label">Dimensions</div>
+                            <div class="modal-meta-value" id="modal-dimensions"></div>
+                        </div>
+                        <div class="modal-meta-row">
+                            <div class="modal-meta-label">Type</div>
+                            <div class="modal-meta-value" id="modal-type"></div>
+                        </div>
+                        <div class="modal-meta-row">
+                            <div class="modal-meta-label">Workflow</div>
+                            <div class="modal-meta-value" id="modal-workflow"></div>
+                        </div>
+                        <div class="modal-meta-block" id="modal-matched-block" style="display:none;">
+                            <div class="modal-meta-label">Matched</div>
+                            <pre id="modal-matched"></pre>
+                        </div>
+                    </aside>
                 </div>
             </div>
         </div>
@@ -1309,14 +1583,31 @@ if __name__ == "__main__":
                 classList = document.getElementById('class-list'),
                 classInfo = document.getElementById('class-info');
                 imageModal = document.getElementById("image-modal"),
+                modalCanvas = document.getElementById("modal-canvas"),
                 modalImage = document.getElementById("modal-image"),
-                modalLink = document.getElementById("modal-link"),
+                modalTitle = document.getElementById("modal-title"),
+                modalPath = document.getElementById("modal-path"),
+                modalSize = document.getElementById("modal-size"),
+                modalMtime = document.getElementById("modal-mtime"),
+                modalDimensions = document.getElementById("modal-dimensions"),
+                modalType = document.getElementById("modal-type"),
+                modalWorkflow = document.getElementById("modal-workflow"),
+                modalMatchedBlock = document.getElementById("modal-matched-block"),
+                modalMatched = document.getElementById("modal-matched"),
+                modalPrevButton = document.getElementById("modal-prev-btn"),
+                modalNextButton = document.getElementById("modal-next-btn"),
+                modalCounter = document.getElementById("modal-counter"),
+                zoomOutButton = document.getElementById("zoom-out-btn"),
+                zoomInButton = document.getElementById("zoom-in-btn"),
+                zoomResetButton = document.getElementById("zoom-reset-btn"),
+                zoomFitButton = document.getElementById("zoom-fit-btn"),
+                openOriginalButton = document.getElementById("open-original-btn"),
+                modalCloseButton = document.getElementById("modal-close-btn"),
                 delContainer = document.getElementById("del-confirm-modal"),
                 deleteButton = document.getElementById("del-image-btn"),
                 confirmButton = document.getElementById("del-confirm"),
                 abortButton = document.getElementById("del-abort"),
                 copyWorkflowBtn = document.getElementById("copy-workflow-btn"),
-                matchedContent = document.getElementById("matched-object"),
                 logoLink = document.getElementById("logo-link")
                 
             let pathHistory = [],
@@ -1328,7 +1619,16 @@ if __name__ == "__main__":
                 homeButton,
                 backButton,
                 galSearchInput,
-                matched = [];
+                sortSelect,
+                filterSelect,
+                viewSelect,
+                currentDirectories = [],
+                currentImages = [],
+                currentViewImages = [],
+                currentView = "directory",
+                currentModalIndex = -1,
+                isModalOpen = false,
+                zoomState = { scale: 1, x: 0, y: 0, dragging: false, startX: 0, startY: 0 };
 
             
             // OPACITY ANIMATIONS
@@ -1442,7 +1742,30 @@ if __name__ == "__main__":
                                 <div id="button-container">
                                     <button id="home-button" disabled>Home</button>
                                     <button id="back-button" disabled>Back</button>
-                                    <div class="image-gallery-search"><input id="image-gallery-search-input" type="text" placeholder="Search by filename or workflow" /></div>
+                                    <div class="image-gallery-actions">
+                                        <div class="image-gallery-search"><input id="image-gallery-search-input" type="text" placeholder="Search by filename or workflow" /></div>
+                                        <div class="image-gallery-controls">
+                                            <select id="view-select" title="View mode">
+                                                <option value="grid">Grid</option>
+                                                <option value="masonry">Masonry</option>
+                                            </select>
+                                            <select id="sort-select" title="Sort images">
+                                                <option value="name-asc">Name (A-Z)</option>
+                                                <option value="name-desc">Name (Z-A)</option>
+                                                <option value="mtime-desc">Newest</option>
+                                                <option value="mtime-asc">Oldest</option>
+                                                <option value="size-desc">Largest</option>
+                                                <option value="size-asc">Smallest</option>
+                                            </select>
+                                            <select id="filter-select" title="Filter by file type">
+                                                <option value="all">All Types</option>
+                                                <option value="png">PNG</option>
+                                                <option value="jpg">JPG/JPEG</option>
+                                                <option value="webp">WEBP</option>
+                                                <option value="gif">GIF</option>
+                                            </select>
+                                        </div>
+                                    </div>
                                 </div>
                                 <div id="gen-gallery-container" class="gen-gallery-container"></div>
                             </div>
@@ -1477,6 +1800,9 @@ if __name__ == "__main__":
                 homeButton = document.getElementById('home-button');
                 backButton = document.getElementById('back-button');
                 galSearchInput = document.getElementById('image-gallery-search-input');
+                sortSelect = document.getElementById('sort-select');
+                filterSelect = document.getElementById('filter-select');
+                viewSelect = document.getElementById('view-select');
 
                 homeButton.addEventListener('click', handleHomeButtonClick);
                 backButton.addEventListener('click', handleBackButtonClick);
@@ -1488,9 +1814,23 @@ if __name__ == "__main__":
                         }
                     }
                 });
+
+                sortSelect.addEventListener('change', function () {
+                    renderGallery(selectedCategory, currentDirectories, currentImages);
+                });
+
+                filterSelect.addEventListener('change', function () {
+                    renderGallery(selectedCategory, currentDirectories, currentImages);
+                });
+
+                viewSelect.addEventListener('change', function () {
+                    setViewMode(viewSelect.value);
+                    renderGallery(selectedCategory, currentDirectories, currentImages);
+                });
     
                 updateButtonStates(true);
 
+                setViewMode(viewSelect.value);
                 loadImageGallery(selectedCategory, '/');
             }
             
@@ -1508,35 +1848,160 @@ if __name__ == "__main__":
                     })
                     .catch(error => console.error(error));
             }
-            
-            function displaySearchResults(searchResults) {
-                var images = searchResults.images,
-                    imagesHtml = '';
-                galleryContainer = document.getElementById('gen-gallery-container');
-                matched = []
-                backButton.disabled = true;
 
-                if ( images.length > 0 ) {
-                    for (var i = 0; i < images.length; i++) {
-                        var match = ( images[i].matched ? images[i].matched : 'none' );
-                        matched.push(match);
-                        imagesHtml += '<div id="image-container-' + i + '" class="gallery-image-container">';
-                        imagesHtml += '<img id="gen-image-' + i + '" class="gen-image-link" data-category="' + images[i].category + '" data-path="' + images[i].path + '" data-matched="' + i + '" src="/get_image?category=' + images[i].category + '&path=' + images[i].path + '" alt="' + images[i].path.split("/").pop() + '">';
-                        imagesHtml += '<div class="gen-gallery-image-title" title="' + images[i].path.split("/").pop() + '">' + images[i].path.split("/").pop() + '</div>';
-                        imagesHtml += '</div>';
-                    }
+            function formatTimestamp(epochSeconds) {
+                if (!epochSeconds) {
+                    return '';
+                }
+                var date = new Date(epochSeconds * 1000);
+                return date.toLocaleString();
+            }
+
+            function formatBytes(bytes) {
+                if (bytes === undefined || bytes === null) {
+                    return '';
+                }
+                var size = Number(bytes);
+                if (isNaN(size)) {
+                    return '';
+                }
+                var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+                var unitIndex = 0;
+                while (size >= 1024 && unitIndex < units.length - 1) {
+                    size /= 1024;
+                    unitIndex += 1;
+                }
+                if (unitIndex === 0) {
+                    return Math.round(size) + ' ' + units[unitIndex];
+                }
+                return size.toFixed(1) + ' ' + units[unitIndex];
+            }
+
+            function setViewMode(mode) {
+                if (!galleryContainer) {
+                    return;
+                }
+                galleryContainer.classList.remove('view-grid', 'view-masonry');
+                if (mode === 'masonry') {
+                    galleryContainer.classList.add('view-masonry');
                 } else {
-                    imagesHtml += '<i>No matches found.</i>';
+                    galleryContainer.classList.add('view-grid');
+                }
+            }
+
+            function applySortFilter(images) {
+                var filtered = images.slice();
+                var filterValue = filterSelect ? filterSelect.value : 'all';
+
+                if (filterValue && filterValue !== 'all') {
+                    filtered = filtered.filter(function(image) {
+                        var ext = (image.ext || '').replace('.', '').toLowerCase();
+                        if (filterValue === 'jpg') {
+                            return ext === 'jpg' || ext === 'jpeg';
+                        }
+                        return ext === filterValue;
+                    });
                 }
 
-                galleryContainer.innerHTML = imagesHtml;
+                var sortValue = sortSelect ? sortSelect.value : 'name-asc';
+                filtered.sort(function(a, b) {
+                    if (sortValue === 'mtime-desc') {
+                        return (b.mtime || 0) - (a.mtime || 0);
+                    }
+                    if (sortValue === 'mtime-asc') {
+                        return (a.mtime || 0) - (b.mtime || 0);
+                    }
+                    if (sortValue === 'size-desc') {
+                        return (b.size_bytes || 0) - (a.size_bytes || 0);
+                    }
+                    if (sortValue === 'size-asc') {
+                        return (a.size_bytes || 0) - (b.size_bytes || 0);
+                    }
+                    var nameA = (a.path || '').toLowerCase();
+                    var nameB = (b.path || '').toLowerCase();
+                    if (sortValue === 'name-desc') {
+                        return nameB.localeCompare(nameA);
+                    }
+                    return nameA.localeCompare(nameB);
+                });
+
+                return filtered;
+            }
+
+            function renderGallery(category, directories, images) {
+                currentDirectories = directories || [];
+                currentImages = images || [];
+                setViewMode(viewSelect ? viewSelect.value : 'grid');
+
+                var directoriesHtml = '';
+                for (var i = 0; i < currentDirectories.length; i++) {
+                    directoriesHtml += '<div class="directory" data-category="' + category + '" data-path="' + currentDirectories[i] + '">' + currentDirectories[i] + '</div>';
+                    if (i == currentDirectories.length - 1) {
+                        directoriesHtml += '<div class="gen-gal-sep"></div>';
+                    }
+                }
+
+                var imagesHtml = '';
+                var viewImages = applySortFilter(currentImages);
+                currentViewImages = viewImages;
+
+                for (var i = 0; i < viewImages.length; i++) {
+                    var image = viewImages[i];
+                    if (!image.category) {
+                        image.category = category;
+                    }
+                    var imageCategory = image.category;
+                    var filename = image.path.split("/").pop();
+
+                    var sizeText = image.size ? image.size : formatBytes(image.size_bytes);
+                    var mtimeText = image.mtime_text ? image.mtime_text : formatTimestamp(image.mtime);
+                    var metaText = '';
+                    if (sizeText && mtimeText) {
+                        metaText = sizeText + ' | ' + mtimeText;
+                    } else {
+                        metaText = sizeText || mtimeText;
+                    }
+
+                    imagesHtml += '<div id="image-container-' + i + '" class="gallery-image-container">';
+                    imagesHtml += '<div class="gallery-thumb"><img id="gen-image-' + i + '" class="gen-image-link" data-category="' + imageCategory + '" data-path="' + image.path + '" data-index="' + i + '" src="/get_image?category=' + imageCategory + '&path=' + image.path + '" alt="' + filename + '"></div>';
+                    imagesHtml += '<div class="gen-gallery-image-title" title="' + filename + '">' + filename + '</div>';
+                    if (metaText) {
+                        imagesHtml += '<div class="gen-gallery-image-meta" title="' + metaText + '">' + metaText + '</div>';
+                    }
+                    imagesHtml += '</div>';
+                }
+
+                if (viewImages.length === 0 && (!currentDirectories || currentDirectories.length === 0)) {
+                    if (currentView === 'search') {
+                        imagesHtml = '<i>No matches found.</i>';
+                    } else {
+                        imagesHtml = '<i>No images found.</i>';
+                    }
+                }
+
+                galleryContainer.innerHTML = directoriesHtml + imagesHtml;
+
+                var directoryElements = galleryContainer.getElementsByClassName('directory');
+                for (var i = 0; i < directoryElements.length; i++) {
+                    directoryElements[i].addEventListener('click', handleDirectoryClick);
+                }
 
                 var imgElements = galleryContainer.getElementsByClassName('gen-image-link');
                 for (var i = 0; i < imgElements.length; i++) {
                     imgElements[i].addEventListener('click', handleImageModal);
                 }
-                
+
+                updateButtonStates();
+            }
+            
+            function displaySearchResults(searchResults) {
+                var images = searchResults.images || [];
+                galleryContainer = document.getElementById('gen-gallery-container');
+                backButton.disabled = true;
+
+                currentView = 'search';
                 selectedPath = "/nd-search-results";
+                renderGallery(selectedCategory, [], images);
 
                 updateButtonStates();
             }
@@ -1588,108 +2053,346 @@ if __name__ == "__main__":
                         
             function handleImageModal(e) {
                 e.preventDefault();
-                var category = e.target.dataset.category,
-                    path = e.target.dataset.path,
-                    matchedId = e.target.dataset.matched,
-                    directory_path = path.includes("/") ? path.split("/").slice(0, -1).join("/") : "/",
-                    originTarget,
-                    originImage;
-                    if (matchedId) {
-                        originTarget = document.getElementById('image-container-'+matchedId);
-                        originImage = document.getElementById('gen-image-' + matchedId);
-                    }
-
-                deleteButton.removeEventListener("click", deleteButtonClickHandler);
-                confirmButton.removeEventListener("click", confirmButtonClickHandler);
-                abortButton.removeEventListener("click", abortButtonClickHandler);
-                
-                modalImage.src = category + '/' + path;
-                modalLink.href = category + '/' + path;
-                imageModal.style.display = 'block';
-                if (matchedId) {
-                    console.log("Displaying matched content...");
-                    matchedContent = document.getElementById('matched-object');
-                    matchedContent.innerHTML = '<div class="matched-header">Matched Workflow Content</div><pre>' + JSON.stringify(matched[matchedId], null, 4) + '</pre>';
-                    matchedContent.style.display = 'block';
+                var imageIndex = Number(e.target.dataset.index);
+                if (isNaN(imageIndex)) {
+                    return;
                 }
+                openModalAt(imageIndex);
+            }
 
-                function confirmButtonClickHandler(e) {
-                    deleteImage(category, path)
-                        .then(success => {
-                            if (success) {
-                                fadeOut(imageModal, 0.1);
-                                fadeOut(e.target.parentElement, 0.1);
-                                if (!matchedId) {
-                                    loadImageGallery(category, directory_path);
-                                } else {
-                                    matchedContent.innerHTML = '';
-                                    matchedContent.style.display = 'none';
-                                    originImage.removeEventListener("click", handleImageModal);
-                                    originImage.style.cursor = 'default';
-                                    originTarget.style.opacity = 0.5;
-                                    originTarget.style.filter = 'grayscale(1)';
-                                }
-                                e.stopPropagation();
-                                e.preventDefault();
-                            } else {
-                                console.error("Failed to delete image.");
-                            }
-                        });
+            function openModalAt(index) {
+                if (!currentViewImages || currentViewImages.length === 0) {
+                    return;
                 }
-
-                function abortButtonClickHandler(e) {
-                    var delContainer = document.getElementById("del-confirm-modal");
-                    fadeOut(delContainer, 0.1);
-                }
-
-                function deleteButtonClickHandler(e) {
-                    var delContainer = document.getElementById("del-confirm-modal");
-                    var abortButton = document.getElementById("del-abort");
-                    fadeIn(delContainer, 0.2, "inline-block");
-                }
-                
-                function copyWorkflow(e) {
-                    var url = '/get_workflow?category=' + encodeURIComponent(category) + '&path=' + encodeURIComponent(path);
-                    return fetch(url)
-                        .then(response => {
-                            if (response.ok) {
-                                return response.json();
-                            }
-                            throw new Error("Could not retrieve workflow from: "+path);
-                        })
-                        .then(data => {
-                            let dataString = JSON.stringify(data);
-                            e.target.classList.add('active');
-                            setTimeout(function() {
-                                e.target.classList.remove('active');
-                            }, 1200);
-                            let selBox = document.createElement('textarea');
-                            selBox.style.position = 'fixed';
-                            selBox.style.left = '0';
-                            selBox.style.top = '0';
-                            selBox.style.opacity = '0';
-                            selBox.value = dataString;
-                            document.body.appendChild(selBox);
-                            selBox.focus();
-                            selBox.select();
-                            document.execCommand('copy');
-                            document.body.removeChild(selBox);
-                            console.log("Workflow for " + path + " copied.")
-                        })
-                        .catch(error => {
-                            console.log("Unable to copy workflow for ' + path + '.")
-                            console.error(error);
-                            return false;
-                        });  
-                }
-
-                deleteButton.addEventListener("click", deleteButtonClickHandler);
-                confirmButton.addEventListener("click", confirmButtonClickHandler);
-                abortButton.addEventListener("click", abortButtonClickHandler);
-                copyWorkflowBtn.addEventListener("click", copyWorkflow);
-
+                currentModalIndex = Math.max(0, Math.min(index, currentViewImages.length - 1));
+                isModalOpen = true;
+                delContainer.style.display = 'none';
+                updateModalImage();
                 fadeIn(imageModal, 0.2);
             }
+
+            function closeModal() {
+                isModalOpen = false;
+                zoomState.dragging = false;
+                modalCanvas.classList.remove('dragging');
+                fadeOut(delContainer, 0.1);
+                fadeOut(imageModal, 0.1);
+            }
+
+            function getCurrentImage() {
+                if (!currentViewImages || currentModalIndex < 0 || currentModalIndex >= currentViewImages.length) {
+                    return null;
+                }
+                return currentViewImages[currentModalIndex];
+            }
+
+            function updateNavButtons() {
+                modalPrevButton.disabled = currentModalIndex <= 0;
+                modalNextButton.disabled = currentModalIndex >= currentViewImages.length - 1;
+            }
+
+            function updateMatchedMeta(image) {
+                if (image && image.matched) {
+                    modalMatchedBlock.style.display = 'block';
+                    modalMatched.textContent = JSON.stringify(image.matched, null, 2);
+                } else {
+                    modalMatchedBlock.style.display = 'none';
+                    modalMatched.textContent = '';
+                }
+            }
+
+            function summarizeWorkflow(workflow) {
+                if (!workflow || Object.keys(workflow).length === 0) {
+                    return 'None';
+                }
+                var summary = [];
+                if (workflow.nodes) {
+                    if (Array.isArray(workflow.nodes)) {
+                        summary.push('Nodes: ' + workflow.nodes.length);
+                    } else if (typeof workflow.nodes === 'object') {
+                        summary.push('Nodes: ' + Object.keys(workflow.nodes).length);
+                    }
+                }
+                if (workflow.links) {
+                    if (Array.isArray(workflow.links)) {
+                        summary.push('Links: ' + workflow.links.length);
+                    } else if (typeof workflow.links === 'object') {
+                        summary.push('Links: ' + Object.keys(workflow.links).length);
+                    }
+                }
+                if (summary.length === 0) {
+                    summary.push('Workflow data available');
+                }
+                return summary.join(' | ');
+            }
+
+            function fetchWorkflowSummary(category, path) {
+                var url = '/get_workflow?category=' + encodeURIComponent(category) + '&path=' + encodeURIComponent(path);
+                modalWorkflow.textContent = 'Loading...';
+                fetch(url)
+                    .then(response => {
+                        if (response.ok) {
+                            return response.json();
+                        }
+                        throw new Error("Could not retrieve workflow from: " + path);
+                    })
+                    .then(data => {
+                        modalWorkflow.textContent = summarizeWorkflow(data);
+                    })
+                    .catch(() => {
+                        modalWorkflow.textContent = 'None';
+                    });
+            }
+
+            function updateModalImage() {
+                var image = getCurrentImage();
+                if (!image) {
+                    return;
+                }
+                var category = image.category ? image.category : selectedCategory;
+                var path = image.path;
+                var filename = path.split("/").pop();
+                var typeText = image.ext ? image.ext.replace('.', '').toUpperCase() : '';
+
+                modalImage.src = category + '/' + path;
+                modalTitle.textContent = filename;
+                modalPath.textContent = path;
+                modalSize.textContent = image.size ? image.size : formatBytes(image.size_bytes);
+                modalMtime.textContent = image.mtime_text ? image.mtime_text : formatTimestamp(image.mtime);
+                modalType.textContent = typeText;
+                modalCounter.textContent = (currentModalIndex + 1) + ' / ' + currentViewImages.length;
+                modalDimensions.textContent = 'Loading...';
+                updateNavButtons();
+                updateMatchedMeta(image);
+                fetchWorkflowSummary(category, path);
+                resetZoom();
+
+                modalImage.onload = function() {
+                    modalDimensions.textContent = modalImage.naturalWidth + ' x ' + modalImage.naturalHeight;
+                    fitZoom();
+                };
+            }
+
+            function navigateModal(delta) {
+                if (!isModalOpen) {
+                    return;
+                }
+                var nextIndex = currentModalIndex + delta;
+                if (nextIndex < 0 || nextIndex >= currentViewImages.length) {
+                    return;
+                }
+                currentModalIndex = nextIndex;
+                updateModalImage();
+            }
+
+            function applyZoom() {
+                modalImage.style.transform = 'translate(' + zoomState.x + 'px, ' + zoomState.y + 'px) scale(' + zoomState.scale + ')';
+            }
+
+            function resetZoom() {
+                zoomState.scale = 1;
+                zoomState.x = 0;
+                zoomState.y = 0;
+                applyZoom();
+            }
+
+            function fitZoom() {
+                if (!modalCanvas || !modalImage.naturalWidth || !modalImage.naturalHeight) {
+                    return;
+                }
+                var canvasRect = modalCanvas.getBoundingClientRect();
+                var scaleX = canvasRect.width / modalImage.naturalWidth;
+                var scaleY = canvasRect.height / modalImage.naturalHeight;
+                zoomState.scale = Math.min(scaleX, scaleY);
+                zoomState.x = 0;
+                zoomState.y = 0;
+                applyZoom();
+            }
+
+            function zoomIn() {
+                zoomState.scale = Math.min(zoomState.scale * 1.1, 8);
+                applyZoom();
+            }
+
+            function zoomOut() {
+                zoomState.scale = Math.max(zoomState.scale / 1.1, 0.2);
+                applyZoom();
+            }
+
+            function copyWorkflow() {
+                var image = getCurrentImage();
+                if (!image) {
+                    return;
+                }
+                var category = image.category ? image.category : selectedCategory;
+                var path = image.path;
+                var url = '/get_workflow?category=' + encodeURIComponent(category) + '&path=' + encodeURIComponent(path);
+                return fetch(url)
+                    .then(response => {
+                        if (response.ok) {
+                            return response.json();
+                        }
+                        throw new Error("Could not retrieve workflow from: " + path);
+                    })
+                    .then(data => {
+                        let dataString = JSON.stringify(data);
+                        copyWorkflowBtn.classList.add('active');
+                        setTimeout(function() {
+                            copyWorkflowBtn.classList.remove('active');
+                        }, 1200);
+                        let selBox = document.createElement('textarea');
+                        selBox.style.position = 'fixed';
+                        selBox.style.left = '0';
+                        selBox.style.top = '0';
+                        selBox.style.opacity = '0';
+                        selBox.value = dataString;
+                        document.body.appendChild(selBox);
+                        selBox.focus();
+                        selBox.select();
+                        document.execCommand('copy');
+                        document.body.removeChild(selBox);
+                        console.log("Workflow for " + path + " copied.")
+                    })
+                    .catch(error => {
+                        console.log("Unable to copy workflow for " + path + ".");
+                        console.error(error);
+                        return false;
+                    });
+            }
+
+            function handleDeleteConfirm() {
+                var image = getCurrentImage();
+                if (!image) {
+                    return;
+                }
+                var category = image.category ? image.category : selectedCategory;
+                var path = image.path;
+                deleteImage(category, path)
+                    .then(success => {
+                        if (!success) {
+                            console.error("Failed to delete image.");
+                            return;
+                        }
+                        currentImages = currentImages.filter(function(item) {
+                            var itemCategory = item.category ? item.category : category;
+                            return !(item.path === path && itemCategory === category);
+                        });
+                        renderGallery(selectedCategory, currentDirectories, currentImages);
+                        fadeOut(delContainer, 0.1);
+
+                        if (!currentViewImages || currentViewImages.length === 0) {
+                            closeModal();
+                            return;
+                        }
+                        if (currentModalIndex >= currentViewImages.length) {
+                            currentModalIndex = currentViewImages.length - 1;
+                        }
+                        updateModalImage();
+                    });
+            }
+
+            function handleDeletePrompt() {
+                fadeIn(delContainer, 0.2, "inline-block");
+            }
+
+            function handleDeleteAbort() {
+                fadeOut(delContainer, 0.1);
+            }
+
+            modalPrevButton.addEventListener('click', function() {
+                navigateModal(-1);
+            });
+
+            modalNextButton.addEventListener('click', function() {
+                navigateModal(1);
+            });
+
+            zoomInButton.addEventListener('click', zoomIn);
+            zoomOutButton.addEventListener('click', zoomOut);
+            zoomResetButton.addEventListener('click', resetZoom);
+            zoomFitButton.addEventListener('click', fitZoom);
+
+            copyWorkflowBtn.addEventListener('click', copyWorkflow);
+            deleteButton.addEventListener('click', handleDeletePrompt);
+            confirmButton.addEventListener('click', handleDeleteConfirm);
+            abortButton.addEventListener('click', handleDeleteAbort);
+            modalCloseButton.addEventListener('click', closeModal);
+
+            openOriginalButton.addEventListener('click', function() {
+                var image = getCurrentImage();
+                if (!image) {
+                    return;
+                }
+                var category = image.category ? image.category : selectedCategory;
+                var path = image.path;
+                window.open(category + '/' + path, '_blank');
+            });
+
+            modalCanvas.addEventListener('wheel', function(e) {
+                if (!isModalOpen) {
+                    return;
+                }
+                e.preventDefault();
+                if (e.deltaY < 0) {
+                    zoomIn();
+                } else {
+                    zoomOut();
+                }
+            }, { passive: false });
+
+            modalCanvas.addEventListener('mousedown', function(e) {
+                if (!isModalOpen) {
+                    return;
+                }
+                if (e.button !== 0) {
+                    return;
+                }
+                zoomState.dragging = true;
+                zoomState.startX = e.clientX - zoomState.x;
+                zoomState.startY = e.clientY - zoomState.y;
+                modalCanvas.classList.add('dragging');
+            });
+
+            window.addEventListener('mousemove', function(e) {
+                if (!zoomState.dragging) {
+                    return;
+                }
+                zoomState.x = e.clientX - zoomState.startX;
+                zoomState.y = e.clientY - zoomState.startY;
+                applyZoom();
+            });
+
+            window.addEventListener('mouseup', function() {
+                if (!zoomState.dragging) {
+                    return;
+                }
+                zoomState.dragging = false;
+                modalCanvas.classList.remove('dragging');
+            });
+
+            document.addEventListener('keydown', function(e) {
+                if (!isModalOpen) {
+                    return;
+                }
+                if (e.key === 'Escape') {
+                    closeModal();
+                }
+                if (e.key === 'ArrowRight') {
+                    navigateModal(1);
+                }
+                if (e.key === 'ArrowLeft') {
+                    navigateModal(-1);
+                }
+                if (e.key === '+' || e.key === '=') {
+                    zoomIn();
+                }
+                if (e.key === '-') {
+                    zoomOut();
+                }
+                if (e.key === '0') {
+                    resetZoom();
+                }
+            });
             
             function loadImageGallery(category, path, previousPath) {
                 var url = '/get_paths?category=' + encodeURIComponent(category) + '&path=' + encodeURIComponent(path);
@@ -1698,43 +2401,19 @@ if __name__ == "__main__":
                     .then(response => response.json())
                     .then(data => {
                         var json = JSON.parse(data);
-
-                        var directories = json.directories;
-                        var images = json.images;
                         selectedPath = path;
-
-                        var directoriesHtml = '';
-                        for (var i = 0; i < directories.length; i++) {
-                            directoriesHtml += '<div class="directory" data-category="' + category + '" data-path="' + directories[i] + '">' + directories[i] + '</div>';
-                            if (i == directories.length - 1)
-                                directoriesHtml += '<div class="gen-gal-sep"></div>';
-                        }
-
-                        var imagesHtml = '';
-                        for (var i = 0; i < images.length; i++) {
-                            imagesHtml += '<div id="image-container-' + i + '" class="gallery-image-container">';
-                            imagesHtml += '<img id="gen-image-' + i + '" class="gen-image-link" data-category="' + category + '" data-path="' + images[i] + '" src="/get_image?category=' + category + '&path=' + images[i] + '" alt="' + images[i].split("/").pop() + '"><div class="gen-gallery-image-title" title="' + images[i].split("/").pop() + '">' + images[i].split("/").pop() + '</div>';
-                            imagesHtml += '</div>';
-                        }
-
-                        galleryContainer.innerHTML = directoriesHtml + imagesHtml;
-
-                        var directoryElements = galleryContainer.getElementsByClassName('directory');
-                        for (var i = 0; i < directoryElements.length; i++) {
-                            directoryElements[i].addEventListener('click', handleDirectoryClick);
-                        }
-
-                        var imgElements = galleryContainer.getElementsByClassName('gen-image-link');
-                        for (var i = 0; i < imgElements.length; i++) {
-                            imgElements[i].addEventListener('click', handleImageModal);
-                        }
-
-                        updateButtonStates();
+                        currentView = 'directory';
+                        renderGallery(category, json.directories, json.images);
                     })
                     .catch(error => console.error(error));
             }
 
             function updateButtonStates(disable=false) {
+                if (currentView === 'search') {
+                    homeButton.disabled = true;
+                    backButton.disabled = true;
+                    return;
+                }
                 if (selectedPath === '/' || disable === true) {
                     if ( homeButton.disabled !== true )
                         homeButton.disabled = true;
