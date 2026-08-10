@@ -8,17 +8,14 @@ Originally based on [WASasquatch/ComfyGallery](https://github.com/WASasquatch/Co
 
 ## Why you'd use it
 
-- **It's right there.** One button in the ComfyUI menu. Runs as its own lightweight server next to ComfyUI, so it never fights for the UI thread.
-- **New generations show up live.** The folder you're looking at is watched, new files land highlighted, no refresh.
-- **Multi-View.** A resizable side panel with 2, 4, 6, 9 or 16 slots. Drag images in and judge a batch side by side instead of clicking back and forth.
-- **Compare.** A/B wipe with a draggable divider, standalone or inside any Multi-View slot. Good for seed and settings comparisons.
-- **Real search.** Streamed search across filenames, prompts and embedded workflow data, scoped to the folder you're in and everything under it.
-- **Metadata that's actually useful.** Model, sampler, steps, CFG, seed, prompt and negative prompt pulled from PNGs, one click to copy, one click to download the workflow JSON.
-- **Video, properly.** ffmpeg thumbnails, hover previews with duration, seek, loop and mute.
-- **Any folder you want.** Add folders from the picker in the top left. They stick between restarts, and removing one only takes it off the list. Nothing on disk is touched.
-- **The rest.** Zoom, pan, rotate, slideshow, fullscreen, masonry or grid, thumbnail size slider, multi-select with bulk download and delete, dark and light themes, shareable folder URLs.
+Mostly because Explorer is a bad place to look at generations. A few things it does better:
 
-Press `?` in the gallery for every keyboard shortcut.
+- New files show up as they render, so you can leave it open on a second monitor and just watch a batch come in.
+- You can pull images into a side panel with 2 to 16 slots and look at a whole batch at once, or wipe between two of them with a draggable divider when you're chasing a seed or a settings change.
+- Search actually reads the prompt and workflow data baked into your PNGs, not just filenames, and the same metadata is one click away in the viewer along with the workflow JSON.
+- Videos loop and preview on hover with real thumbnails, and folders sort by their newest file instead of alphabetically, which is how you'd want it when everything is named `ComfyUI_00042_`.
+
+Point it at whatever folders you want, it remembers them, and it never moves or changes anything on disk. Press `?` in the gallery for the keyboard shortcuts.
 
 > **SCREEN RECORDING PLACEHOLDER:** Multi-View and Compare in action
 
