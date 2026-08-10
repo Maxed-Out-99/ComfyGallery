@@ -1,35 +1,58 @@
 # ComfyGallery
-A light-weight browser based gallery for ComfyUI
 
-[<img width="400" src="https://i.postimg.cc/2y3MgtfH/Screenshot-2023-08-09-105327.png">](https://i.postimg.cc/2y3MgtfH/Screenshot-2023-08-09-105327.png)
+A fast, modern media browser for ComfyUI. Hit **Gallery** in the top menu and your `output` and `input` folders open in a real gallery instead of a file explorer.
 
-## Features
+Originally based on [WASasquatch/ComfyGallery](https://github.com/WASasquatch/ComfyGallery). This version was vibe coded with a pile of AI agents, then fully refactored by Fable 5, and it has been feature complete since.
 
- - Browse ComfyUI `input` and `output` directories.
- - Add custom image directories to browse.
- - Delete images
- - Search images by filename or workflow data within *PNG* images.
+> **SCREENSHOT PLACEHOLDER:** main grid view
 
-## Installation
+## Why you'd use it
 
-Clone the project to a location of your choosing. You can move comfy_gallery.py to the root of your ComfyUI if you'd like, or run it from where it's at. 
+- **It's right there.** One button in the ComfyUI menu. Runs as its own lightweight server next to ComfyUI, so it never fights for the UI thread.
+- **New generations show up live.** The folder you're looking at is watched, new files land highlighted, no refresh.
+- **Multi-View.** A resizable side panel with 2, 4, 6, 9 or 16 slots. Drag images in and judge a batch side by side instead of clicking back and forth.
+- **Compare.** A/B wipe with a draggable divider, standalone or inside any Multi-View slot. Good for seed and settings comparisons.
+- **Real search.** Streamed search across filenames, prompts and embedded workflow data, scoped to the folder you're in and everything under it.
+- **Metadata that's actually useful.** Model, sampler, steps, CFG, seed, prompt and negative prompt pulled from PNGs, one click to copy, one click to download the workflow JSON.
+- **Video, properly.** ffmpeg thumbnails, hover previews with duration, seek, loop and mute.
+- **Any folder you want.** Add folders from the picker in the top left. They stick between restarts, and removing one only takes it off the list. Nothing on disk is touched.
+- **The rest.** Zoom, pan, rotate, slideshow, fullscreen, masonry or grid, thumbnail size slider, multi-select with bulk download and delete, dark and light themes, shareable folder URLs.
 
-**Exmaple Launch Batch File** (from ComfyUI Portable):
-```batch
-.\python_embeded\python.exe -s ComfyUI\comfy_gallery.py
+Press `?` in the gallery for every keyboard shortcut.
 
-pause
+> **SCREEN RECORDING PLACEHOLDER:** Multi-View and Compare in action
+
+> **SCREENSHOT PLACEHOLDER:** lightbox with metadata panel open
+
+## Install
+
+```bash
+cd ComfyUI/custom_nodes
+git clone https://github.com/Maxed-Out-99/ComfyGallery.git
 ```
 
-## Notes
+Restart ComfyUI. That's it.
 
- - If you're running ComfyGallery from outside ComfyUI you'll need to provide the ComfyUI root directory to it with the `--comfyui-path` launch argument. 
- - Slow searching? The more images you have, the slower searching will be, as it's a sequential process. 
+Video thumbnails use `ffmpeg` if it's on your PATH, otherwise the bundled `imageio-ffmpeg` from `requirements.txt` handles it.
 
-## Launch Arguments
- - `--no-browser`: Do not launch system browser when the server launches.
- - `--purge-cache`: Delete the image gallery cache on startup.
- - `--image-paths`: A list of additional image paths for ComfyGallery to manage.
- - `--comfyui-path`: Path to ComfyUI root directory.
- - `--comfyui-color-palette`: Path to a ComfyUI colorPalette.js file
+## Launching
 
+Click **Gallery** in the ComfyUI top menu. It starts the server if it isn't running and opens a new tab at `http://127.0.0.1:8190`.
+
+You can also run `Launch.bat` (Windows) or `Launch.sh` (Linux/macOS) directly, with these optional arguments:
+
+- `--host` and `--port` to change where it serves (default `127.0.0.1:8190`)
+- `--no-browser` to skip opening a tab
+- `--purge-cache` to wipe the thumbnail cache on start
+- `--image-paths` for extra media folders, comma separated
+- `--comfyui-path` to point at your ComfyUI root
+
+## Support
+
+If this saves you time, [Patreon](https://www.patreon.com/c/MaxedOut99) is the place. Entirely optional, the gallery is free and always will be.
+
+## Credits and license
+
+Built on the original [ComfyGallery by WASasquatch](https://github.com/WASasquatch/ComfyGallery). Big thanks for the starting point and for being cool about this fork growing into its own thing.
+
+GPL-3.0, same as the original. See [LICENSE](LICENSE).

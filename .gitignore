@@ -1,3 +1,18 @@
+# ComfyGallery
+temp/
+settings.json
+.claude/
+thumbnails/
+*.log
+
+# Personal / local scratch (never publish)
+TODO.txt
+NOTES.txt
+Screenshot*.png
+desktop.ini
+Thumbs.db
+.DS_Store
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
