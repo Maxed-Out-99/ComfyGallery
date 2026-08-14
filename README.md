@@ -1,3 +1,5 @@
+### Comfy Gallery
+
 An image and video gallery for ComfyUI when Windows File Explorer is annoying.
 
 > <img width="2559" height="1392" alt="image" src="https://github.com/user-attachments/assets/375edaa2-218d-46e4-86ea-fddf3bfa6204" />
