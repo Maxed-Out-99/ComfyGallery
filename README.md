@@ -1,6 +1,6 @@
-### Comfy Gallery
+# ComfyGallery
 
-An image and video gallery for ComfyUI when Windows File Explorer is annoying.
+An image and video gallery for ComfyUI when Windows File Explorer is annoying. 👌<br>
 
 > <img width="2559" height="1392" alt="image" src="https://github.com/user-attachments/assets/375edaa2-218d-46e4-86ea-fddf3bfa6204" />
 
@@ -47,9 +47,11 @@ You can also launch it without ComfyUI with `Launch.bat`
 
 I highly doubt this couldn't be improved so report bugs and ask for features and I'll put Claude to work. 🙂
 
+If you need help with something or want to chat, my Discord sever [Maxed Out](https://discord.gg/PnByrJPz5G) is a good place to connect with me. It's basically a ghost town except for the occasional lost soul needing ComfyUI technical support but when they do come I am there to help. 🙏
+
 ## Support
 
-If want to support me for whatever reason, I have this [Patreon](https://www.patreon.com/c/MaxedOut99) with ever outdated workflows (I'm still proud of them 😒). 
+If you like the app and want to support me, I have this [Patreon](https://www.patreon.com/MaxedOut99) with ever outdated workflows (I'm still proud of them 😒). 
 
 ## Credits and license
 
