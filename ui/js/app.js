@@ -14,6 +14,7 @@ import {
 import { initSelection, clearSelection, selectAll, hasSelection, pruneSelection } from "./selection.js";
 import { initLightbox, openLightbox, lightboxOpen } from "./lightbox.js";
 import { initWorkspace } from "./workspace.js";
+import { initHostBridge } from "./host.js";
 
 const POLL_INTERVAL_MS = 3000;
 
@@ -258,6 +259,7 @@ function initGlobalEvents() {
 // --- boot ---------------------------------------------------------------------------
 
 async function boot() {
+    initHostBridge();
     loadPrefs();
     applyTheme();
 

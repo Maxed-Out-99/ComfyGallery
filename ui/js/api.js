@@ -32,6 +32,10 @@ export function fileUrl(item, { download = false } = {}) {
     return `/api/file?${qs(params)}`;
 }
 
+export function filePath(item) {
+    return getJson(`/api/path?${qs({ category: item.category, path: item.path })}`);
+}
+
 export function getMetadata(item) {
     return getJson(`/api/metadata?${qs({ category: item.category, path: item.path })}`);
 }
@@ -56,6 +60,16 @@ export async function restart() {
     const response = await fetch("/api/restart", { method: "POST" });
     if (!response.ok) throw new Error(`Restart failed (HTTP ${response.status})`);
     return response.json();
+}
+
+export async function updateGallery() {
+    const response = await fetch("/api/update", {
+        method: "POST", headers: { "X-ComfyGallery-Update": "1" },
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || `Update failed (HTTP ${response.status})`);
+    if (!["updated", "current"].includes(payload.status)) throw new Error("Unexpected update response. Please try again.");
+    return payload;
 }
 
 // --- media folders ---------------------------------------------------
@@ -87,6 +101,14 @@ export function addFolder(path, label) {
 
 export function removeFolder(name) {
     return postJson("/api/folders/remove", { name });
+}
+
+export function renameDirectory(category, path, name) {
+    return postJson("/api/directories/rename", { category, path, name });
+}
+
+export function deleteDirectory(category, path) {
+    return postJson("/api/directories/delete", { category, path });
 }
 
 // Streams NDJSON search results; calls onBatch(files, count) per chunk and

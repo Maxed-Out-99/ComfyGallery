@@ -1,6 +1,7 @@
 import asyncio
 import ipaddress
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -68,10 +69,13 @@ def _build_launch_command() -> list[str]:
         "--comfyui-path",
         str(_comfyui_root()),
         "--no-browser",
+        "--background",
         "--host",
         HOST,
         "--port",
         str(PORT),
+        "--parent-pid",
+        str(os.getpid()),
     ]
 
 
@@ -120,6 +124,27 @@ async def _wait_for_gallery_start(process: subprocess.Popen) -> tuple[bool, str 
         await asyncio.sleep(PROBE_INTERVAL_SECONDS)
 
     return (False, "Timed out waiting for ComfyGallery to start.")
+
+
+async def _bind_gallery_parent() -> tuple[bool, str | None]:
+    """Make a reused or restarted gallery exit with this ComfyUI process."""
+    request = urllib.request.Request(
+        f"{_gallery_url()}/api/bind-parent",
+        data=json.dumps({"parent_pid": os.getpid()}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    def send():
+        with urllib.request.urlopen(request, timeout=2.0) as response:
+            return response.status == 200
+
+    try:
+        if await asyncio.to_thread(send):
+            return (True, None)
+    except Exception as exc:
+        return (False, f"Could not link Gallery to ComfyUI's lifetime: {exc}")
+    return (False, "Gallery did not accept its ComfyUI process link.")
 
 
 async def _restart_stale_gallery() -> tuple[bool, str | None]:
@@ -173,15 +198,15 @@ async def comfygallery_launch(request: web.Request) -> web.Response:
         )
 
     stale_restart_needed = False
+    reuse_running = False
 
     with _process_lock:
         _cleanup_process_if_exited()
 
         is_gallery, is_reachable, error_message, version = _probe_gallery(timeout_seconds=0.75)
         if is_gallery and version == LOCAL_GALLERY_VERSION:
-            return web.json_response({"status": "running", "url": _gallery_url()})
-
-        if is_gallery:
+            reuse_running = True
+        elif is_gallery:
             # A gallery instance is up, but it's running older code (e.g. left over
             # from before an update, or orphaned after a ComfyUI restart). Reusing
             # it would silently keep serving stale behavior forever, so cycle it.
@@ -197,9 +222,18 @@ async def comfygallery_launch(request: web.Request) -> web.Response:
                 status=409,
             )
 
+    if reuse_running:
+        attached, attach_error = await _bind_gallery_parent()
+        if not attached:
+            return web.json_response({"status": "error", "message": attach_error}, status=500)
+        return web.json_response({"status": "running", "url": _gallery_url()})
+
     if stale_restart_needed:
         restarted, restart_error = await _restart_stale_gallery()
         if restarted:
+            attached, attach_error = await _bind_gallery_parent()
+            if not attached:
+                return web.json_response({"status": "error", "message": attach_error}, status=500)
             return web.json_response({"status": "restarted", "url": _gallery_url()})
         return web.json_response(
             {
@@ -217,17 +251,17 @@ async def comfygallery_launch(request: web.Request) -> web.Response:
 
         if not process_running:
             command = _build_launch_command()
-            popen_kwargs = {"cwd": str(_gallery_script().parent)}
+            popen_kwargs = {
+                "cwd": str(_gallery_script().parent),
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
 
             if sys.platform == "win32":
-                # Give the gallery its own visible console window so it's obvious
-                # the process is alive (and so its logs are visible for debugging)
-                # instead of it running invisibly in the background forever.
-                popen_kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+                popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             else:
                 popen_kwargs["start_new_session"] = True
-                popen_kwargs["stdout"] = subprocess.DEVNULL
-                popen_kwargs["stderr"] = subprocess.DEVNULL
 
             try:
                 _gallery_process = subprocess.Popen(command, **popen_kwargs)
@@ -249,6 +283,9 @@ async def comfygallery_launch(request: web.Request) -> web.Response:
 
     is_ready, message = await _wait_for_gallery_start(process)
     if is_ready:
+        attached, attach_error = await _bind_gallery_parent()
+        if not attached:
+            return web.json_response({"status": "error", "message": attach_error}, status=500)
         return web.json_response({"status": launch_status, "url": _gallery_url()})
 
     with _process_lock:

@@ -17,6 +17,23 @@ def read_image_text_fields(full_path):
                 for key, value in image_info.items():
                     if isinstance(value, str) and key not in text_data:
                         text_data[key] = value
+            # WebP/JPEG encoders can store workflow/prompt JSON in EXIF string
+            # fields instead of PNG text chunks. Read the explicit prefixes;
+            # do not treat arbitrary camera metadata as a workflow.
+            try:
+                for value in image.getexif().values():
+                    if isinstance(value, bytes):
+                        if value.startswith(b"ASCII\x00\x00\x00"):
+                            value = value[8:]
+                        value = value.decode("utf-8", errors="replace").strip("\x00")
+                    if not isinstance(value, str):
+                        continue
+                    for field in ("workflow", "prompt"):
+                        prefix = field + ":"
+                        if value.startswith(prefix) and field not in text_data:
+                            text_data[field] = value[len(prefix):].strip()
+            except Exception:
+                pass  # Invalid EXIF must not discard valid PNG text fields.
             return text_data
     except Exception:
         return {}

@@ -6,6 +6,7 @@ thumbnails/
 *.log
 
 # Personal / local scratch (never publish)
+AGENTS.md
 TODO.txt
 NOTES.txt
 Screenshot*.png

@@ -3,6 +3,9 @@
 import hashlib
 import os
 from datetime import datetime
+from functools import lru_cache
+
+from PIL import Image
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov"}
@@ -32,6 +35,19 @@ def format_bytes(size_bytes):
         size /= 1024.0
 
 
+@lru_cache(maxsize=8192)
+def image_dimensions(full_path, mtime_ns, size_bytes):
+    """Read only the image header; reserve thumbnail space before lazy loading.
+
+    Stat values invalidate cached dimensions when a file is replaced.
+    """
+    try:
+        with Image.open(full_path) as image:
+            return image.size
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None, None
+
+
 def file_info(full_path, relative_path):
     """Build the JSON-safe description of a single media file."""
     try:
@@ -44,6 +60,9 @@ def file_info(full_path, relative_path):
     extension = extension.lower()
     is_video = is_video_extension(extension)
     mtime = int(stat_info.st_mtime)
+    width, height = (None, None) if is_video else image_dimensions(
+        full_path, stat_info.st_mtime_ns, stat_info.st_size,
+    )
     return {
         "path": relative_path.replace("\\", "/"),
         "name": name,
@@ -53,6 +72,8 @@ def file_info(full_path, relative_path):
         "mtime_text": datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M"),
         "ext": extension,
         "kind": "video" if is_video else "image",
+        "width": width,
+        "height": height,
     }
 
 
@@ -176,6 +197,24 @@ class MediaLibrary:
         if not is_media_extension(extension):
             return None
         return full_path
+
+    def resolve_subfolder(self, category, relative_path):
+        """Resolve a real subfolder without following symlinks or selecting a root."""
+        if not isinstance(category, str) or not isinstance(relative_path, str) or not relative_path:
+            return None
+        parts = relative_path.replace("\\", "/").split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            return None
+        base = self.roots.get(category)
+        if not base:
+            return None
+        candidate = base
+        for part in parts:
+            candidate = os.path.join(candidate, part)
+            if os.path.islink(candidate):
+                return None
+        full_path = self.resolve(category, relative_path)
+        return full_path if full_path != base and os.path.isdir(full_path) else None
 
     def list_directory(self, category, relative_path=""):
         """Non-recursive listing: subdirectories and media files."""

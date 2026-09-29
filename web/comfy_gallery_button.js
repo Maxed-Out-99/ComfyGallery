@@ -1,8 +1,12 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { isDesktopHost, openDesktopGallery, connectBrowserGallery } from "./gallery_host.js";
+import { registerGalleryDropHandler, registerGalleryOrigin } from "./gallery_drop.js";
+import { initGalleryProgress } from "./gallery_progress.js";
 
 const BUTTON_ID = "comfygallery-launch-button";
 const EXTENSION_NAME = "Comfy.ComfyGalleryButton";
+let launchPending = false;
 
 function showToast(severity, summary, detail) {
   const toast = app.extensionManager?.toast;
@@ -19,124 +23,50 @@ function showToast(severity, summary, detail) {
 }
 
 async function launchGallery() {
-  let response;
-
+  if (launchPending) return;
+  launchPending = true;
+  const desktop = isDesktopHost();
+  let browserTab = null;
   try {
-    response = await api.fetchApi("/comfygallery/launch", { method: "POST" });
+    if (!desktop) {
+      // Reserve a tab during the click itself. Opening it after server startup
+      // can lose the user gesture and be rejected by the popup blocker.
+      browserTab = window.open("about:blank", "_blank");
+      if (!browserTab) {
+        showToast("error", "ComfyGallery", "Allow pop-ups for ComfyUI, then click Gallery again.");
+        return;
+      }
+      browserTab.document.title = "Starting ComfyGallery…";
+      browserTab.document.body.textContent = "Starting ComfyGallery…";
+    }
+
+    const response = await api.fetchApi("/comfygallery/launch", { method: "POST" });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload || payload.status === "error") {
+      throw new Error(payload?.message || `Launch failed (HTTP ${response.status})`);
+    }
+
+    const targetUrl = payload.url || "http://127.0.0.1:8190";
+    registerGalleryOrigin(targetUrl);
+    if (desktop) {
+      // Desktop sends window.open() to the OS browser. An iframe renders in
+      // the existing Electron app and also keeps gallery CSS/shortcuts isolated.
+      openDesktopGallery(targetUrl);
+    } else if (!browserTab.closed) {
+      browserTab.location.replace(connectBrowserGallery(browserTab, targetUrl));
+    }
+
+    if (payload.status === "restarted") {
+      showToast("success", "ComfyGallery", "An outdated ComfyGallery instance was detected and restarted.");
+    }
   } catch (error) {
-    showToast("error", "ComfyGallery", `Launch request failed: ${error}`);
-    return;
-  }
-
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok || !payload || payload.status === "error") {
-    const message = payload?.message || `Launch failed (HTTP ${response.status})`;
-    showToast("error", "ComfyGallery", message);
-    return;
-  }
-
-  const targetUrl = payload.url || "http://127.0.0.1:8190";
-  window.open(targetUrl, "_blank", "noopener");
-
-  if (payload.status === "started") {
-    showToast("success", "ComfyGallery", "ComfyGallery started.");
-  } else if (payload.status === "restarted") {
-    showToast("success", "ComfyGallery", "An outdated ComfyGallery instance was detected and restarted.");
+    if (browserTab && !browserTab.closed) browserTab.close();
+    showToast("error", "ComfyGallery", `Could not open the gallery: ${error.message || error}`);
+  } finally {
+    launchPending = false;
   }
 }
 
-// --- drag and drop from the gallery window ---------------------------------
-//
-// A drag between two browser windows can't carry a real file, so ComfyUI's own
-// drop handler sees nothing to load. The gallery puts the media's URL on the
-// drag instead (plus this custom type, which carries the real filenames), so
-// here we fetch it, rebuild it as a File, and hand it to ComfyUI exactly as if
-// it had been dropped in from Explorer -- workflow metadata and all.
-
-const DRAG_TYPE = "application/x-comfygallery";
-
-function readDragItems(dataTransfer) {
-  if (!dataTransfer?.types?.includes(DRAG_TYPE)) {
-    return null;
-  }
-  try {
-    const items = JSON.parse(dataTransfer.getData(DRAG_TYPE));
-    return Array.isArray(items) && items.length ? items : null;
-  } catch {
-    return null;
-  }
-}
-
-async function fetchAsFile({ url, name }) {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-  const blob = await response.blob();
-  return new File([blob], name, { type: blob.type });
-}
-
-async function dropGalleryItems(items) {
-  let files;
-  try {
-    files = await Promise.all(items.map(fetchAsFile));
-  } catch (error) {
-    showToast("error", "ComfyGallery", `Could not read the dragged file: ${error}`);
-    return;
-  }
-
-  // Several images at once become a single batch node, which is what core does
-  // for a multi-file drop; anything else is loaded one by one.
-  const images = files.filter((file) => file.type.startsWith("image"));
-  if (images.length > 1 && app.handleFileList) {
-    await app.handleFileList(images);
-    files = files.filter((file) => !images.includes(file));
-  }
-  for (const file of files) {
-    await app.handleFile(file, "file_drop");
-  }
-}
-
-function onGalleryDragOver(event) {
-  if (!event.dataTransfer?.types?.includes(DRAG_TYPE)) return;
-  // Without this the browser refuses the drop outright.
-  event.preventDefault();
-  event.dataTransfer.dropEffect = "copy";
-}
-
-function onGalleryDrop(event) {
-  const items = readDragItems(event.dataTransfer);
-  if (!items) return;
-
-  // Runs in the capture phase, so core's own document-level drop handler never
-  // sees this event and can't also react to it.
-  event.preventDefault();
-  event.stopPropagation();
-
-  // graph_mouse only tracks mousemove, so it is stale for a drag that came from
-  // another window. Sync it here (before any await) so new nodes land under the
-  // cursor rather than wherever the mouse last was.
-  try {
-    app.canvas.adjustMouseEvent(event);
-    app.canvas.graph_mouse[0] = event.canvasX;
-    app.canvas.graph_mouse[1] = event.canvasY;
-  } catch {
-    /* older canvas API; nodes just land at the last known position */
-  }
-
-  dropGalleryItems(items);
-}
-
-function registerDropHandler() {
-  document.addEventListener("dragover", onGalleryDragOver, true);
-  document.addEventListener("drop", onGalleryDrop, true);
-}
 
 function createLegacyButton() {
   const menu = document.querySelector(".comfy-menu");
@@ -229,7 +159,8 @@ async function createModernButton() {
 app.registerExtension({
   name: EXTENSION_NAME,
   async setup() {
-    registerDropHandler();
+    registerGalleryDropHandler(showToast);
+    initGalleryProgress();
     try {
       const created = await createModernButton();
       if (!created) {

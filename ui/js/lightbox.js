@@ -1,9 +1,11 @@
 // Fullscreen viewer: images + videos, zoom/pan/rotate, metadata panel,
 // slideshow, keyboard shortcuts. All chrome hides together on one idle timer.
 
-import { state, prefs, setPref, emit, on, itemKey } from "./state.js";
+import { state, prefs, setPref, on, itemKey } from "./state.js";
 import * as api from "./api.js";
-import { $, toast, confirmDialog, escapeHtml, formatDuration, copyText, downloadBlob } from "./ui.js";
+import { startMediaDrag } from "./drag.js";
+import { initMediaMenu, deleteMediaItem } from "./thumbnail_menu.js";
+import { $, toast, escapeHtml, formatDuration, copyText, downloadBlob } from "./ui.js";
 
 const IDLE_HIDE_MS = 2600;
 
@@ -18,6 +20,8 @@ let isOpen = false;
 let zoom = { scale: 1, x: 0, y: 0 };
 let rotation = 0;
 let panPointer = null;
+let suppressStageClick = false;
+let lastWheelNavigation = -Infinity;
 
 let idleTimer = null;
 let chromePinned = 0;
@@ -27,6 +31,7 @@ let slideshowActive = false;
 let slideshowTimer = null;
 
 let seekDragging = false;
+let closeMediaMenu = null;
 const metaCache = new Map();
 
 const el = {};
@@ -81,16 +86,39 @@ export function initLightbox() {
         window.open(api.fileUrl(current()), "_blank", "noopener");
     });
     el.del.addEventListener("click", deleteCurrent);
+    closeMediaMenu = initMediaMenu(el.root, (event) => {
+        const media = event.target.closest("#lb-image, #lb-video");
+        return media && !media.hidden && current() ? { item: current(), element: media } : null;
+    });
 
     // Backdrop click closes (only when clicking the stage itself, not media).
     el.stage.addEventListener("click", (event) => {
+        if (suppressStageClick || event.ctrlKey) {
+            suppressStageClick = false;
+            event.stopPropagation();
+            return;
+        }
         if (event.target === el.stage || event.target === el.wrap) closeLightbox();
-    });
+    }, true);
 
     // Zoom & pan.
     el.stage.addEventListener("wheel", onWheel, { passive: false });
-    el.wrap.addEventListener("pointerdown", onPanStart);
+    el.stage.addEventListener("pointerdown", (event) => {
+        suppressStageClick = false;
+        onPanStart(event);
+    });
     el.wrap.addEventListener("dblclick", onDoubleClick);
+    for (const media of [el.image, el.video]) {
+        media.addEventListener("dragstart", (event) => {
+            if (event.ctrlKey || panPointer) {
+                event.preventDefault();
+                return;
+            }
+            suppressStageClick = true;
+            startMediaDrag(event, [current()]);
+        });
+        media.addEventListener("dragend", () => { state.dragPayload = null; });
+    }
 
     // One idle timer for all chrome.
     el.root.addEventListener("pointermove", showChrome);
@@ -153,6 +181,8 @@ export function openLightbox(startIndex, items = null) {
     if (!list.length) return;
     index = Math.min(Math.max(0, startIndex), list.length - 1);
     isOpen = true;
+    resetView();
+    lastWheelNavigation = -Infinity;
     manualHide = false;
     el.root.hidden = false;
     document.body.style.overflow = "hidden";
@@ -164,14 +194,16 @@ export function openLightbox(startIndex, items = null) {
 
 export function closeLightbox() {
     if (!isOpen) return;
+    closeMediaMenu?.();
     isOpen = false;
+    endPan();
     manualHide = false;
     stopSlideshow();
     stopVideo();
     el.root.hidden = true;
     document.body.style.overflow = "";
     document.body.removeAttribute("data-lb-info");
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (document.fullscreenElement === el.root) document.exitFullscreen().catch(() => {});
     clearTimeout(idleTimer);
 }
 
@@ -185,7 +217,8 @@ function render() {
     const item = current();
     if (!item) return;
 
-    resetView();
+    endPan();
+    applyTransform();
     el.title.textContent = item.name;
     el.counter.textContent = `${index + 1} / ${list.length}`;
 
@@ -240,7 +273,7 @@ function applyTransform() {
         `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale}) rotate(${rotation}deg)`;
     const isFit = zoom.scale === 1 && !zoom.x && !zoom.y;
     el.zoomLevel.textContent = isFit ? "Fit" : `${Math.round(zoom.scale * 100)}%`;
-    el.wrap.style.cursor = zoom.scale > 1 ? "grab" : "";
+    el.stage.style.cursor = panPointer ? "grabbing" : "";
 }
 
 function resetView() {
@@ -249,17 +282,11 @@ function resetView() {
     applyTransform();
 }
 
-function zoomBy(factor, anchorX = null, anchorY = null) {
-    const rect = el.stage.getBoundingClientRect();
-    const cx = anchorX === null ? rect.left + rect.width / 2 : anchorX;
-    const cy = anchorY === null ? rect.top + rect.height / 2 : anchorY;
-    const px = cx - (rect.left + rect.width / 2);
-    const py = cy - (rect.top + rect.height / 2);
-
+function zoomBy(factor) {
     const next = Math.min(12, Math.max(0.2, zoom.scale * factor));
     const ratio = next / zoom.scale;
-    zoom.x = px - (px - zoom.x) * ratio;
-    zoom.y = py - (py - zoom.y) * ratio;
+    zoom.x *= ratio;
+    zoom.y *= ratio;
     zoom.scale = next;
     if (Math.abs(zoom.scale - 1) < 0.01) zoom.scale = 1;
     applyTransform();
@@ -267,13 +294,23 @@ function zoomBy(factor, anchorX = null, anchorY = null) {
 
 function onWheel(event) {
     event.preventDefault();
-    zoomBy(event.deltaY < 0 ? 1.18 : 1 / 1.18, event.clientX, event.clientY);
+    if (!event.deltaY || panPointer) return;
+    if (event.ctrlKey) {
+        zoomBy(event.deltaY < 0 ? 1.18 : 1 / 1.18);
+        return;
+    }
+    // Avoid racing through the list on high-frequency trackpad events.
+    const now = performance.now();
+    if (now - lastWheelNavigation < 200) return;
+    lastWheelNavigation = now;
+    navigate(event.deltaY > 0 ? 1 : -1);
+    showChrome();
 }
 
 function onDoubleClick(event) {
     event.preventDefault();
     if (zoom.scale !== 1 || zoom.x || zoom.y) resetViewKeepRotation();
-    else zoomBy(2.5, event.clientX, event.clientY);
+    else zoomBy(2.5);
 }
 
 function resetViewKeepRotation() {
@@ -282,29 +319,35 @@ function resetViewKeepRotation() {
 }
 
 function onPanStart(event) {
-    if (zoom.scale <= 1) return;
-    if (event.target === el.video) return; // keep click-to-pause on videos
+    if (!event.ctrlKey || event.button !== 0 || panPointer) return;
     event.preventDefault();
+    suppressStageClick = true;
     panPointer = { id: event.pointerId, startX: event.clientX, startY: event.clientY, baseX: zoom.x, baseY: zoom.y };
-    el.wrap.setPointerCapture(event.pointerId);
-    el.wrap.style.cursor = "grabbing";
+    el.stage.setPointerCapture(event.pointerId);
+    el.stage.addEventListener("pointermove", onPanMove);
+    el.stage.addEventListener("pointerup", endPan);
+    el.stage.addEventListener("pointercancel", endPan);
+    el.stage.addEventListener("lostpointercapture", endPan);
+    applyTransform();
+}
 
-    const onMove = (moveEvent) => {
-        if (!panPointer || moveEvent.pointerId !== panPointer.id) return;
-        zoom.x = panPointer.baseX + (moveEvent.clientX - panPointer.startX);
-        zoom.y = panPointer.baseY + (moveEvent.clientY - panPointer.startY);
-        applyTransform();
-    };
-    const onUp = () => {
-        panPointer = null;
-        el.wrap.style.cursor = "grab";
-        el.wrap.removeEventListener("pointermove", onMove);
-        el.wrap.removeEventListener("pointerup", onUp);
-        el.wrap.removeEventListener("pointercancel", onUp);
-    };
-    el.wrap.addEventListener("pointermove", onMove);
-    el.wrap.addEventListener("pointerup", onUp);
-    el.wrap.addEventListener("pointercancel", onUp);
+function onPanMove(event) {
+    if (!panPointer || event.pointerId !== panPointer.id) return;
+    zoom.x = panPointer.baseX + event.clientX - panPointer.startX;
+    zoom.y = panPointer.baseY + event.clientY - panPointer.startY;
+    applyTransform();
+}
+
+function endPan(event) {
+    if (!panPointer || (event && event.pointerId !== panPointer.id)) return;
+    const { id } = panPointer;
+    panPointer = null;
+    el.stage.removeEventListener("pointermove", onPanMove);
+    el.stage.removeEventListener("pointerup", endPan);
+    el.stage.removeEventListener("pointercancel", endPan);
+    el.stage.removeEventListener("lostpointercapture", endPan);
+    if (el.stage.hasPointerCapture(id)) el.stage.releasePointerCapture(id);
+    applyTransform();
 }
 
 // --- chrome auto-hide -----------------------------------------------------
@@ -505,19 +548,9 @@ function downloadCurrent() {
 
 async function deleteCurrent() {
     const item = current();
-    const ok = await confirmDialog({
-        title: "Delete this file?",
-        message: `“${item.name}” will be permanently deleted from disk.`,
-    });
-    if (!ok) return;
+    if (!item) return;
     try {
-        const { results } = await api.deleteItems([item]);
-        if (results[0]?.deleted) {
-            toast("Deleted", "success");
-            emit("items-deleted", { keys: new Set([itemKey(item)]) });
-        } else {
-            toast(results[0]?.error || "Could not delete the file", "error");
-        }
+        await deleteMediaItem(item);
     } catch (err) {
         toast(String(err.message || err), "error");
     }

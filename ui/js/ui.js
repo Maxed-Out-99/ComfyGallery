@@ -72,6 +72,40 @@ export function confirmDialog({ title = "Are you sure?", message = "", okText = 
     });
 }
 
+export function promptDialog({ title, label, value = "", okText = "Save" }) {
+    const dialog = $("#prompt-dialog");
+    const input = $("#prompt-input");
+    $("#prompt-title").textContent = title;
+    $("#prompt-label").textContent = label;
+    $("#prompt-ok").textContent = okText;
+    input.value = value;
+    return new Promise((resolve) => {
+        const okButton = $("#prompt-ok");
+        const cancelButton = $("#prompt-cancel");
+        const done = (result) => {
+            dialog.close();
+            okButton.removeEventListener("click", onOk);
+            cancelButton.removeEventListener("click", onCancel);
+            dialog.removeEventListener("cancel", onDialogCancel);
+            input.removeEventListener("keydown", onKeyDown);
+            resolve(result);
+        };
+        const onOk = () => done(input.value.trim());
+        const onCancel = () => done(null);
+        const onDialogCancel = (event) => { event.preventDefault(); done(null); };
+        const onKeyDown = (event) => {
+            if (event.key === "Enter") { event.preventDefault(); onOk(); }
+        };
+        okButton.addEventListener("click", onOk);
+        cancelButton.addEventListener("click", onCancel);
+        dialog.addEventListener("cancel", onDialogCancel);
+        input.addEventListener("keydown", onKeyDown);
+        dialog.showModal();
+        input.focus();
+        input.select();
+    });
+}
+
 // --- shortcuts overlay --------------------------------------------------
 
 export function toggleShortcuts(force) {

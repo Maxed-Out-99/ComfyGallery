@@ -7,6 +7,10 @@ import { $, toast, confirmDialog, toggleShortcuts, escapeHtml } from "./ui.js";
 import { applyView, applyLayoutPref, applyThumbSizePref } from "./grid.js";
 
 export function initToolbar() {
+    const topbar = $("#topbar");
+    new ResizeObserver(() => {
+        document.documentElement.style.setProperty("--topbar-height", `${topbar.offsetHeight}px`);
+    }).observe(topbar);
     initRootSwitcher();
     initFolderDialog();
 
@@ -95,6 +99,7 @@ export function initToolbar() {
         dropdown.hidden = true;
         emit("navigate", { category: state.category, path: state.path, force: true });
     });
+    $("#menu-update").addEventListener("click", updateGallery);
     $("#menu-restart").addEventListener("click", async () => {
         dropdown.hidden = true;
         const ok = await confirmDialog({
@@ -111,6 +116,32 @@ export function initToolbar() {
             toast(String(err.message || err), "error");
         }
     });
+}
+
+async function updateGallery() {
+    const button = $("#menu-update");
+    if (button.disabled) return;
+    $("#menu-dropdown").hidden = true;
+    button.disabled = true;
+    button.textContent = "Updating…";
+    toast("Checking for updates…", "info", 5000);
+    let installed = false;
+    try {
+        const result = await api.updateGallery();
+        installed = result.status === "updated";
+        toast(result.message, "success", installed ? 15000 : 5000);
+        if (installed) {
+            button.textContent = "Updated — restart to finish";
+            button.title = result.message;
+        }
+    } catch (error) {
+        toast(error.message || "Could not update Gallery. Please try again.", "error", 12000);
+    } finally {
+        if (!installed) {
+            button.disabled = false;
+            button.textContent = "Update";
+        }
+    }
 }
 
 export function applyTheme() {

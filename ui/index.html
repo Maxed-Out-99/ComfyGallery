@@ -66,6 +66,7 @@
                     <div id="menu-dropdown" class="menu-dropdown" hidden>
                         <button class="menu-item" id="menu-shortcuts">Keyboard shortcuts <kbd>?</kbd></button>
                         <button class="menu-item" id="menu-refresh">Refresh folder</button>
+                        <button class="menu-item" id="menu-update">Update</button>
                         <button class="menu-item danger" id="menu-restart">Restart gallery server</button>
                     </div>
                 </div>
@@ -100,12 +101,13 @@
     <aside id="workspace" aria-label="Workspace panel">
         <div id="ws-resize" title="Drag to resize"></div>
         <div class="ws-header">
-            <div class="ws-tabs">
+            <div class="ws-tabs" id="ws-view-tabs" aria-label="Multi-View mode">
                 <button id="ws-tab-multi" class="ws-tab">Multi-View</button>
-                <button id="ws-tab-compare" class="ws-tab">Compare</button>
+                <button id="ws-tab-freeform" class="ws-tab">Freeform</button>
             </div>
+            <span id="ws-compare-title" hidden>Compare</span>
             <div class="ws-actions">
-                <button id="ws-fullscreen" class="icon-btn" title="Expand panel">
+                <button id="ws-fullscreen" class="icon-btn" title="Fullscreen">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14H5v5h5v-2H7zM5 10h2V7h3V5H5zm12 7h-3v2h5v-5h-2zM14 5v2h3v3h2V5z" fill="currentColor"/></svg>
                 </button>
                 <button id="ws-close" class="icon-btn" title="Close panel">&#10005;</button>
@@ -121,7 +123,14 @@
                 <option value="16">16 - 4×4</option>
             </select>
             <button id="ws-clear-all" class="text-btn">Clear all</button>
-            <span class="ws-hint">Drag media from the gallery into a slot</span>
+            <span class="ws-hint">Click an image to open · Drag panels to rearrange</span>
+        </div>
+        <div id="ws-toolbar-freeform" class="ws-toolbar" hidden>
+            <label class="ws-label" for="ws-freeform-size">Size</label>
+            <input id="ws-freeform-size" type="range" min="80" max="480" step="10" value="220" aria-label="Freeform image size">
+            <button id="ws-fit" class="text-btn" title="Toggle fitting the entire arrangement inside the panel">Fit</button>
+            <button id="ws-freeform-clear" class="text-btn">Clear all</button>
+            <span class="ws-hint" title="Scroll to zoom · Drag empty canvas to pan · Ctrl-drag empty canvas to box-select · Ctrl/Shift-click to toggle selection · Drag selected images together · Double-click to open">Scroll to zoom · Drag canvas to pan · Ctrl-drag to select</span>
         </div>
         <div id="ws-toolbar-compare" class="ws-toolbar" hidden>
             <button id="ws-swap" class="text-btn">Swap A/B</button>
@@ -134,14 +143,13 @@
     <div id="lightbox" hidden>
         <div class="lb-stage" id="lb-stage">
             <div class="lb-media-wrap" id="lb-media-wrap">
-                <img id="lb-image" alt="" draggable="false" hidden>
-                <video id="lb-video" playsinline hidden></video>
+                <img id="lb-image" alt="" draggable="true" title="Scroll: previous/next image · Ctrl + scroll: zoom · Ctrl + drag: pan · Drag: copy to ComfyUI" hidden>
+                <video id="lb-video" playsinline draggable="true" title="Drag: copy to ComfyUI" hidden></video>
             </div>
         </div>
         <div class="lb-chrome">
             <div class="lb-top">
                 <div class="lb-title-group">
-                    <button id="lb-close" class="lb-btn" title="Close (Esc)">&#10005;</button>
                     <span id="lb-title"></span>
                     <span id="lb-counter"></span>
                 </div>
@@ -154,9 +162,6 @@
                     <button id="lb-zoom-level" class="lb-btn lb-btn-wide" title="Reset zoom (0)">Fit</button>
                     <button id="lb-zoom-in" class="lb-btn" title="Zoom in (+)">+</button>
                     <button id="lb-rotate" class="lb-btn" title="Rotate (R)">&#8635;</button>
-                    <button id="lb-fullscreen" class="lb-btn" title="Fullscreen (F)">
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14H5v5h5v-2H7zM5 10h2V7h3V5H5zm12 7h-3v2h5v-5h-2zM14 5v2h3v3h2V5z" fill="currentColor"/></svg>
-                    </button>
                     <span class="lb-divider"></span>
                     <button id="lb-info" class="lb-btn" title="Info panel (I)">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 15h-2v-6h2zm0-8h-2V7h2z" fill="currentColor"/></svg>
@@ -170,6 +175,11 @@
                     <button id="lb-delete" class="lb-btn danger" title="Delete (Del)">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z" fill="currentColor"/></svg>
                     </button>
+                    <span class="lb-divider"></span>
+                    <button id="lb-fullscreen" class="lb-btn" title="Fullscreen (F)">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14H5v5h5v-2H7zM5 10h2V7h3V5H5zm12 7h-3v2h5v-5h-2zM14 5v2h3v3h2V5z" fill="currentColor"/></svg>
+                    </button>
+                    <button id="lb-close" class="lb-btn danger" title="Close viewer (Esc)" aria-label="Close viewer">&#10005;</button>
                 </div>
             </div>
             <button id="lb-prev" class="lb-arrow prev" title="Previous (←)">&#10094;</button>
@@ -212,6 +222,10 @@
                 <div><kbd>L</kbd> Loop video</div>
                 <div><kbd>M</kbd> Mute video</div>
                 <div><kbd>+</kbd><kbd>−</kbd><kbd>0</kbd> Zoom in / out / reset</div>
+                <div>Scroll: previous / next image in viewer</div>
+                <div><kbd>Ctrl</kbd> + scroll: zoom around center</div>
+                <div><kbd>Ctrl</kbd> + drag: pan in viewer</div>
+                <div>Drag image or video: copy to ComfyUI, including from viewer</div>
                 <div><kbd>Del</kbd> Delete current / selected</div>
                 <div><kbd>Ctrl</kbd>+<kbd>A</kbd> Select all</div>
                 <div><kbd>?</kbd> This help</div>
@@ -244,6 +258,16 @@
         <div class="dialog-actions">
             <button id="confirm-cancel" class="text-btn">Cancel</button>
             <button id="confirm-ok" class="text-btn danger">Delete</button>
+        </div>
+    </dialog>
+
+    <dialog id="prompt-dialog">
+        <h3 id="prompt-title">Rename folder</h3>
+        <label class="field-label" for="prompt-input" id="prompt-label">Name</label>
+        <input id="prompt-input" type="text" spellcheck="false" autocomplete="off">
+        <div class="dialog-actions">
+            <button id="prompt-cancel" class="text-btn">Cancel</button>
+            <button id="prompt-ok" class="text-btn primary">Rename</button>
         </div>
     </dialog>
 

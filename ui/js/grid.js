@@ -1,13 +1,38 @@
 // Browse view: breadcrumbs, folder chips, the media grid, lazy thumbnails,
 // hover video previews and drag-out payloads.
 
-import { state, prefs, emit, itemKey, rootLabel } from "./state.js";
+import { state, prefs, setPref, emit, itemKey, rootLabel } from "./state.js";
 import * as api from "./api.js";
-import { $, escapeHtml, formatDuration } from "./ui.js";
+import { startMediaDrag } from "./drag.js";
+import { initThumbnailMenu, initContextMenu } from "./thumbnail_menu.js";
+import { $, escapeHtml, formatDuration, toast, confirmDialog, promptDialog } from "./ui.js";
 import { toggleSelection, rangeSelectTo, hasSelection } from "./selection.js";
 
 let thumbObserver = null;
 let hoverPreviewTimer = null;
+let masonryFrame = null;
+const videoAspects = new Map();
+
+function aspectKey(item) {
+    return `${itemKey(item)}:${item.mtime}:${item.size_bytes}`;
+}
+
+function mediaAspect(item) {
+    return videoAspects.get(aspectKey(item)) || (Number(item.width) > 0 && Number(item.height) > 0
+        ? Number(item.width) / Number(item.height) : (item.kind === "video" ? 16 / 9 : 1));
+}
+
+function learnVideoAspect(card, width, height) {
+    const item = state.visible[Number(card?.dataset.index)];
+    if (!item || !card.isConnected || card.dataset.key !== itemKey(item) || item.kind !== "video" || !(width > 0 && height > 0)) return;
+    const ratio = width / height;
+    videoAspects.set(aspectKey(item), ratio);
+    if (videoAspects.size > 10000) videoAspects.delete(videoAspects.keys().next().value);
+    if (Math.abs(Number(card.dataset.aspect) - ratio) < 0.001) return;
+    card.dataset.aspect = String(ratio);
+    card.style.setProperty("--media-aspect", String(ratio));
+    scheduleMasonry();
+}
 
 const SORTERS = {
     "mtime-desc": (a, b) => b.mtime - a.mtime,
@@ -34,6 +59,22 @@ export function initGrid() {
     thumbObserver = new IntersectionObserver(onThumbsVisible, { rootMargin: "600px" });
 
     const grid = $("#grid");
+    initThumbnailMenu(grid);
+    initContextMenu($("#folders"), (event) => {
+        const chip = event.target.closest(".folder-chip");
+        const folder = chip && state.dirs.find((dir) => dir.path === chip.dataset.path);
+        return folder ? { folder, element: chip } : null;
+    }, ({ folder }) => [
+        ["Rename", () => renameFolder(folder)],
+        [isPinned(folder) ? "Unpin" : "Pin", () => toggleFolderPin(folder)],
+        ["Delete", () => deleteFolder(folder)],
+    ]);
+    let lastWidth = -1;
+    new ResizeObserver(([entry]) => {
+        if (entry.contentRect.width === lastWidth) return;
+        lastWidth = entry.contentRect.width;
+        scheduleMasonry();
+    }).observe(grid);
     grid.addEventListener("click", onGridClick);
     grid.addEventListener("dblclick", (event) => event.preventDefault());
     grid.addEventListener("dragstart", onDragStart);
@@ -52,10 +93,46 @@ export function initGrid() {
 
 export function applyLayoutPref() {
     $("#grid").classList.toggle("layout-masonry", prefs.layout === "masonry");
+    scheduleMasonry();
 }
 
 export function applyThumbSizePref() {
     document.documentElement.style.setProperty("--thumb-size", `${prefs.thumbSize}px`);
+    scheduleMasonry();
+}
+
+function scheduleMasonry() {
+    if (masonryFrame !== null) cancelAnimationFrame(masonryFrame);
+    masonryFrame = requestAnimationFrame(() => {
+        masonryFrame = null;
+        layoutMasonry();
+    });
+}
+
+// Place the next sorted card in the shortest column. Dimensions come from
+// the listing, so lazy thumbnail loads never change placement while scrolling.
+function layoutMasonry() {
+    const grid = $("#grid");
+    const cards = [...grid.children];
+    if (prefs.layout !== "masonry") {
+        for (const card of cards) {
+            card.style.removeProperty("grid-column");
+            card.style.removeProperty("grid-row");
+        }
+        return;
+    }
+    const gap = 12;
+    const columns = Math.max(1, Math.floor((grid.clientWidth + gap) / (Number(prefs.thumbSize) + gap)));
+    const width = (grid.clientWidth - gap * (columns - 1)) / columns;
+    const bottoms = Array(columns).fill(0);
+    for (const card of cards) {
+        const column = bottoms.indexOf(Math.min(...bottoms));
+        const ratio = Number(card.dataset.aspect) || 1;
+        const height = Math.ceil(Math.max(1, width - 2) / ratio + 2);
+        card.style.gridColumn = String(column + 1);
+        card.style.gridRow = `${bottoms[column] + 1} / span ${height}`;
+        bottoms[column] += height + gap;
+    }
 }
 
 // --- rendering ----------------------------------------------------------
@@ -64,6 +141,7 @@ export function showSkeletons(count = 12) {
     $("#folders").hidden = true;
     $("#empty-state").hidden = true;
     $("#grid").innerHTML = '<div class="skeleton"></div>'.repeat(count);
+    scheduleMasonry();
 }
 
 export function renderListing() {
@@ -80,13 +158,62 @@ function renderFolders() {
     }
     container.hidden = false;
     const sorter = DIR_SORTERS[prefs.sort] || DIR_SORTERS["mtime-desc"];
-    const dirs = [...state.dirs].sort(sorter);
+    const dirs = [...state.dirs].sort((a, b) => Number(isPinned(b)) - Number(isPinned(a)) || sorter(a, b));
     container.innerHTML = dirs.map((dir) => `
-        <button class="folder-chip" data-path="${escapeHtml(dir.path)}" title="${escapeHtml(dir.name)}">
+        <button class="folder-chip${isPinned(dir) ? " pinned" : ""}" data-path="${escapeHtml(dir.path)}" title="${escapeHtml(dir.name)}${isPinned(dir) ? " (pinned)" : ""}">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8z" fill="currentColor"/></svg>
             <span>${escapeHtml(dir.name)}</span>
+            ${isPinned(dir) ? '<svg class="folder-pin" viewBox="0 0 24 24" role="img" aria-label="Pinned"><path d="m16 3 5 5-2 1-3 4v3l-2 2-4-4-6 7 2-9-4-4 2-2h3l4-3z" fill="currentColor"/></svg>' : ""}
         </button>
     `).join("");
+}
+
+function folderPinKey(path) {
+    return `${state.category}::${path}`;
+}
+
+function pinnedFolders() {
+    return Array.isArray(prefs.pinnedFolders) ? prefs.pinnedFolders : [];
+}
+
+function isPinned(folder) {
+    return pinnedFolders().includes(folderPinKey(folder.path));
+}
+
+function toggleFolderPin(folder) {
+    const key = folderPinKey(folder.path);
+    const pins = pinnedFolders().filter((entry) => entry !== key);
+    if (!isPinned(folder)) pins.push(key);
+    setPref("pinnedFolders", pins);
+    renderFolders();
+}
+
+async function renameFolder(folder) {
+    const name = await promptDialog({ title: "Rename folder", label: "New name", value: folder.name, okText: "Rename" });
+    if (name === null || name === folder.name) return;
+    if (!name) throw new Error("Enter a folder name.");
+    const category = state.category;
+    const { path } = await api.renameDirectory(category, folder.path, name);
+    const oldPrefix = `${category}::${folder.path}`;
+    const newPrefix = `${category}::${path}`;
+    setPref("pinnedFolders", pinnedFolders().map((entry) => entry === oldPrefix || entry.startsWith(oldPrefix + "/")
+        ? newPrefix + entry.slice(oldPrefix.length) : entry));
+    toast(`Renamed to “${name}”`, "success");
+    emit("navigate", { category, path: state.path, force: true });
+}
+
+async function deleteFolder(folder) {
+    const ok = await confirmDialog({
+        title: `Delete “${folder.name}”?`,
+        message: "This folder and everything inside it will be permanently deleted from disk. This cannot be undone.",
+    });
+    if (!ok) return;
+    const category = state.category;
+    await api.deleteDirectory(category, folder.path);
+    const prefix = `${category}::${folder.path}`;
+    setPref("pinnedFolders", pinnedFolders().filter((entry) => entry !== prefix && !entry.startsWith(prefix + "/")));
+    toast(`Deleted “${folder.name}”`, "success");
+    emit("navigate", { category, path: state.path, force: true });
 }
 
 // Recompute the visible (sorted + filtered) list and render the cards.
@@ -108,12 +235,14 @@ export function applyView(newKeys = null) {
 
 function renderCards(newKeys) {
     const grid = $("#grid");
+    thumbObserver.disconnect();
     const showLocation = state.mode === "search";
 
     grid.innerHTML = state.visible.map((item, index) => {
         const key = itemKey(item);
         const isNew = newKeys?.has(key);
         const selected = state.selection.has(key);
+        const ratio = mediaAspect(item);
         const duration = item.kind === "video" ? getCachedDuration(key) : null;
         const badge = item.kind === "video"
             ? `<span class="card-badge video"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>${duration ? escapeHtml(duration) : ""}</span>`
@@ -124,7 +253,7 @@ function renderCards(newKeys) {
             : "";
         return `
         <div class="card${selected ? " selected" : ""}${isNew ? " is-new" : ""}"
-             data-key="${escapeHtml(key)}" data-index="${index}" draggable="true" tabindex="0"
+             data-key="${escapeHtml(key)}" data-index="${index}" data-aspect="${ratio}" style="--media-aspect:${ratio}" draggable="true" tabindex="0"
              title="${escapeHtml(item.name)}">
             <div class="card-thumb">
                 <img data-src="${escapeHtml(api.thumbUrl(item))}" alt="${escapeHtml(item.name)}" draggable="false">
@@ -137,6 +266,7 @@ function renderCards(newKeys) {
             </div>
         </div>`;
     }).join("");
+    layoutMasonry();
 
     for (const img of grid.querySelectorAll("img[data-src]")) {
         thumbObserver.observe(img);
@@ -262,9 +392,12 @@ function onThumbsVisible(entries) {
         if (!entry.isIntersecting) continue;
         const img = entry.target;
         thumbObserver.unobserve(img);
-        img.src = img.dataset.src;
-        img.addEventListener("load", () => img.classList.add("loaded"), { once: true });
+        img.addEventListener("load", () => {
+            img.classList.add("loaded");
+            learnVideoAspect(img.closest(".card"), img.naturalWidth, img.naturalHeight);
+        }, { once: true });
         img.addEventListener("error", () => img.classList.add("loaded"), { once: true });
+        img.src = img.dataset.src;
         delete img.dataset.src;
     }
 }
@@ -306,21 +439,7 @@ function onDragStart(event) {
     } else {
         items = state.visible.filter((item) => itemKey(item) === key);
     }
-    state.dragPayload = { items };
-    event.dataTransfer.effectAllowed = "copy";
-
-    // Drag-out to other windows. `text/uri-list` is what ComfyUI (and most
-    // other apps) fall back to when a drag carries no real file: it fetches
-    // the URL and treats the response as the dropped file. The custom type
-    // carries the real filenames alongside it so our ComfyUI extension can
-    // name the file properly instead of using the URL as its name.
-    const urls = items.map((item) => new URL(api.fileUrl(item), location.href).href);
-    event.dataTransfer.setData("text/uri-list", urls.join("\r\n"));
-    event.dataTransfer.setData(
-        "application/x-comfygallery",
-        JSON.stringify(items.map((item, index) => ({ name: item.name, url: urls[index] }))),
-    );
-    event.dataTransfer.setData("text/plain", items.map((item) => item.name).join(", "));
+    startMediaDrag(event, items);
 }
 
 // Hover video previews (plays a muted inline clip and learns the duration).
@@ -343,6 +462,7 @@ function onCardMouseOver(event) {
         video.playsInline = true;
         video.src = api.fileUrl(item);
         video.addEventListener("loadedmetadata", () => {
+            learnVideoAspect(card, video.videoWidth, video.videoHeight);
             cacheDuration(itemKey(item), video.duration);
             const badge = thumb.querySelector(".card-badge.video");
             if (badge) {

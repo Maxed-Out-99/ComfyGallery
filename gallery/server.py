@@ -1,14 +1,17 @@
 """aiohttp application factory and route handlers."""
 
 import asyncio
+import ctypes
 import json
 import mimetypes
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import webbrowser
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from aiohttp import web
 
@@ -18,6 +21,7 @@ from .metadata import build_metadata, get_workflow
 from .search import iter_search_results
 from .settings import Settings
 from .thumbnails import ThumbnailCache
+from .updater import UpdateError, update_repository
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UI_DIR = os.path.join(ROOT, "ui")
@@ -35,14 +39,16 @@ class GalleryConfig:
     port: int = 8190
     media_paths: list = field(default_factory=list)
     open_browser: bool = True
+    background: bool = False
     purge_cache: bool = False
     cache_dir: str = DEFAULT_CACHE_DIR
     settings_path: str = SETTINGS_PATH
     restart_args: list = field(default_factory=list)
+    parent_pid: int = 0
 
 
 def _is_loopback(request):
-    remote = request.remote or ""
+    remote = getattr(request, "remote", None) or ""
     if remote in ("127.0.0.1", "::1", "localhost"):
         return True
     if remote.startswith("::ffff:"):
@@ -50,16 +56,56 @@ def _is_loopback(request):
     return remote.startswith("127.")
 
 
-def _cors_middleware(allowed_origin):
+def _is_same_machine_origin(request, *, same_origin=False):
+    """Accept Gallery itself, or the ComfyUI host on another local port."""
+    headers = getattr(request, "headers", {})
+    origin = headers.get("Origin")
+    if not origin:
+        return headers.get("Sec-Fetch-Site") not in ("cross-site", "same-site")
+    try:
+        parsed = urlsplit(origin)
+        request_host_value = getattr(request, "host", "127.0.0.1:8190")
+        request_host = urlsplit(f"//{request_host_value}").hostname
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or not request_host:
+        return False
+    if same_origin:
+        request_scheme = getattr(request, "scheme", "http")
+        return parsed.scheme == request_scheme and parsed.netloc.lower() == request_host_value.lower()
+    loopbacks = {"localhost", "127.0.0.1", "::1"}
+    return parsed.hostname.lower() == request_host.lower() or (
+        parsed.hostname.lower() in loopbacks and request_host.lower() in loopbacks
+    )
+
+
+def _is_trusted_local_request(request, *, allow_host_bridge=False):
+    return _is_loopback(request) and _is_same_machine_origin(
+        request, same_origin=not allow_host_bridge,
+    )
+
+
+def _cors_middleware():
+    cross_origin_paths = {"/api/file", "/api/workflow", "/api/shutdown"}
+
     @web.middleware
     async def cors(request, handler):
+        origin = request.headers.get("Origin")
+        allow_cross_origin = (
+            bool(origin)
+            and request.path in cross_origin_paths
+            and _is_same_machine_origin(request)
+        )
         if request.method == "OPTIONS":
-            response = web.Response()
+            if not allow_cross_origin:
+                return web.json_response({"error": "Forbidden"}, status=403)
+            response = web.Response(status=204)
         else:
             response = await handler(request)
-        response.headers["Access-Control-Allow-Origin"] = allowed_origin
-        response.headers["Access-Control-Allow-Methods"] = "POST, GET, DELETE, PUT, OPTIONS"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+        if allow_cross_origin:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Methods"] = "POST, GET, OPTIONS"
+            response.headers["Vary"] = "Origin"
         # The UI (JS/CSS) is served statically. aiohttp only sends Last-Modified,
         # which browsers treat as heuristically cacheable, so edits to the
         # frontend silently keep running the old code until a hard reload. Force
@@ -78,7 +124,22 @@ class GalleryServer:
         self.thumbnails = ThumbnailCache(config.cache_dir)
         self.settings = Settings(config.settings_path)
         self._picker_lock = asyncio.Lock()
+        self._parent_pid = 0
+        self._parent_watch_stop = None
         self._restore_saved_folders()
+
+    def bind_parent(self, parent_pid):
+        if self._parent_pid == parent_pid:
+            return
+        if self._parent_watch_stop:
+            self._parent_watch_stop.set()
+        self._parent_pid = parent_pid
+        self._parent_watch_stop = threading.Event()
+        threading.Thread(
+            target=_exit_with_parent,
+            args=(parent_pid, self._parent_watch_stop),
+            daemon=True,
+        ).start()
 
     def _restore_saved_folders(self):
         """Re-add the folders the user added from the UI in earlier sessions.
@@ -116,7 +177,7 @@ class GalleryServer:
     async def api_pick_folder(self, request):
         """Open the OS folder picker and return what the user chose. The
         dialog runs in its own process so it can't block the server."""
-        if not _is_loopback(request):
+        if not _is_trusted_local_request(request):
             return web.json_response({"error": "Forbidden"}, status=403)
         if self._picker_lock.locked():
             return web.json_response(
@@ -158,7 +219,7 @@ class GalleryServer:
         })
 
     async def api_add_folder(self, request):
-        if not _is_loopback(request):
+        if not _is_trusted_local_request(request):
             return web.json_response({"error": "Forbidden"}, status=403)
         try:
             payload = await request.json()
@@ -176,7 +237,7 @@ class GalleryServer:
         return web.json_response({"added": name, "config": self._config_payload()})
 
     async def api_remove_folder(self, request):
-        if not _is_loopback(request):
+        if not _is_trusted_local_request(request):
             return web.json_response({"error": "Forbidden"}, status=403)
         try:
             payload = await request.json()
@@ -247,6 +308,16 @@ class GalleryServer:
             response.content_type = content_type
         return response
 
+    async def api_path(self, request):
+        if not _is_trusted_local_request(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        full_path = self.library.resolve_file(
+            request.query.get("category", ""), request.query.get("path", ""),
+        )
+        if not full_path:
+            return web.json_response({"error": "File not found"}, status=404)
+        return web.json_response({"path": full_path}, headers={"Cache-Control": "no-store"})
+
     # -- metadata ------------------------------------------------------
 
     async def api_metadata(self, request):
@@ -270,6 +341,8 @@ class GalleryServer:
     # -- mutation ------------------------------------------------------
 
     async def api_delete(self, request):
+        if not _is_trusted_local_request(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
         try:
             payload = await request.json()
         except Exception:
@@ -299,20 +372,84 @@ class GalleryServer:
 
         return web.json_response({"results": results})
 
+    async def api_rename_directory(self, request):
+        if not _is_trusted_local_request(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        try:
+            payload = await request.json()
+            category, path, name = payload["category"], payload["path"], payload["name"]
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "Invalid folder request"}, status=400)
+        source = self.library.resolve_subfolder(category, path)
+        if not source:
+            return web.json_response({"error": "Folder not found"}, status=404)
+        if not isinstance(name, str) or name != name.strip(" .") or not name or name in (".", "..") \
+                or any(char in name for char in '<>:"/\\|?*') \
+                or any(ord(char) < 32 for char in name):
+            return web.json_response({"error": "Enter a valid folder name"}, status=400)
+        destination = os.path.join(os.path.dirname(source), name)
+        if os.path.normcase(destination) != os.path.normcase(source) and os.path.lexists(destination):
+            return web.json_response({"error": "A folder with that name already exists"}, status=409)
+        try:
+            await asyncio.to_thread(os.rename, source, destination)
+        except OSError as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+        new_path = os.path.relpath(destination, self.library.base_path(category)).replace("\\", "/")
+        return web.json_response({"path": new_path, "name": name})
+
+    async def api_delete_directory(self, request):
+        if not _is_trusted_local_request(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        try:
+            payload = await request.json()
+            category, path = payload["category"], payload["path"]
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "Invalid folder request"}, status=400)
+        source = self.library.resolve_subfolder(category, path)
+        if not source:
+            return web.json_response({"error": "Folder not found"}, status=404)
+        try:
+            await asyncio.to_thread(shutil.rmtree, source)
+        except OSError as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+        return web.json_response({"deleted": True})
+
+    async def api_update(self, request):
+        # Require a deliberate same-origin UI request. Unlike the media API,
+        # cross-origin callers must not be able to initiate code updates.
+        if not _is_trusted_local_request(request):
+            return web.json_response({"error": "Updates must be started from the Gallery menu."}, status=403)
+        origin = request.headers.get("Origin")
+        try:
+            origin_host = urlsplit(origin).netloc if origin else None
+        except ValueError:
+            return web.json_response({"error": "Invalid update origin."}, status=403)
+        if (request.headers.get("X-ComfyGallery-Update") != "1"
+                or request.headers.get("Sec-Fetch-Site") not in (None, "same-origin")
+                or (origin and origin_host != request.host)):
+            return web.json_response({"error": "Updates must be started from the Gallery menu."}, status=403)
+        try:
+            result = await asyncio.to_thread(update_repository, ROOT)
+        except UpdateError as exc:
+            return web.json_response({"error": str(exc)}, status=exc.status)
+        return web.json_response(result)
+
     async def api_restart(self, request):
-        if not _is_loopback(request):
+        if not _is_trusted_local_request(request):
             return web.json_response({"error": "Forbidden"}, status=403)
 
         entry_script = os.path.join(ROOT, "comfy_gallery.py")
         restart_command = [sys.executable, entry_script] + list(self.config.restart_args)
+        background = self.config.background or not self.config.open_browser
+        if background and "--background" not in restart_command:
+            restart_command.append("--background")
         if os.name == "nt":
-            # CREATE_NEW_CONSOLE gives the restarted process its own visible
-            # window even though the helper spawning it is itself detached.
+            creation_flag = "CREATE_NO_WINDOW" if background else "CREATE_NEW_CONSOLE"
             helper_code = (
                 "import subprocess,time;"
                 "time.sleep(1.1);"
                 f"subprocess.Popen({restart_command!r}, cwd={ROOT!r}, "
-                "creationflags=subprocess.CREATE_NEW_CONSOLE)"
+                f"creationflags=subprocess.{creation_flag})"
             )
         else:
             helper_code = (
@@ -331,6 +468,24 @@ class GalleryServer:
             return web.json_response({"error": str(exc)}, status=500)
 
         asyncio.get_running_loop().call_later(0.35, lambda: os._exit(0))
+        return web.json_response({"ok": True})
+
+    async def api_shutdown(self, request):
+        if not _is_trusted_local_request(request, allow_host_bridge=True):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        asyncio.get_running_loop().call_later(0.35, lambda: os._exit(0))
+        return web.json_response({"ok": True})
+
+    async def api_bind_parent(self, request):
+        if not _is_trusted_local_request(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        try:
+            parent_pid = (await request.json()).get("parent_pid")
+        except (ValueError, AttributeError):
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if type(parent_pid) is not int or parent_pid <= 0:
+            return web.json_response({"error": "Invalid parent PID"}, status=400)
+        self.bind_parent(parent_pid)
         return web.json_response({"ok": True})
 
     # -- search --------------------------------------------------------
@@ -390,7 +545,7 @@ class GalleryServer:
     def build_app(self):
         app = web.Application(
             client_max_size=20 * 1024 * 1024,
-            middlewares=[_cors_middleware("*")],
+            middlewares=[_cors_middleware()],
         )
         app.router.add_get("/", self.index)
         app.router.add_get("/favicon.svg", self.favicon)
@@ -399,10 +554,16 @@ class GalleryServer:
         app.router.add_get("/api/changes", self.api_changes)
         app.router.add_get("/api/thumb", self.api_thumb)
         app.router.add_get("/api/file", self.api_file)
+        app.router.add_get("/api/path", self.api_path)
         app.router.add_get("/api/metadata", self.api_metadata)
         app.router.add_get("/api/workflow", self.api_workflow)
         app.router.add_post("/api/delete", self.api_delete)
+        app.router.add_post("/api/directories/rename", self.api_rename_directory)
+        app.router.add_post("/api/directories/delete", self.api_delete_directory)
         app.router.add_post("/api/restart", self.api_restart)
+        app.router.add_post("/api/update", self.api_update)
+        app.router.add_post("/api/shutdown", self.api_shutdown)
+        app.router.add_post("/api/bind-parent", self.api_bind_parent)
         app.router.add_post("/api/folders/pick", self.api_pick_folder)
         app.router.add_post("/api/folders/add", self.api_add_folder)
         app.router.add_post("/api/folders/remove", self.api_remove_folder)
@@ -419,12 +580,52 @@ class GalleryServer:
         return app
 
 
+def _exit_with_parent(parent_pid, stop_event):
+    if parent_pid <= 0 or parent_pid == os.getpid():
+        return
+    if os.name == "nt":
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(0x00100000, False, parent_pid)  # SYNCHRONIZE
+        if not handle:
+            if not stop_event.is_set():
+                os._exit(0)
+            return
+        # The process handle refers to this specific ComfyUI instance, even
+        # if Windows later reuses its PID. An unexpected wait failure also
+        # closes Gallery rather than leaving a background server orphaned.
+        while not stop_event.is_set():
+            result = kernel32.WaitForSingleObject(handle, 2000)
+            if result != 0x00000102:  # WAIT_TIMEOUT
+                if not stop_event.is_set():
+                    os._exit(0)
+                break
+        kernel32.CloseHandle(handle)
+    else:
+        while not stop_event.is_set():
+            try:
+                os.kill(parent_pid, 0)
+            except ProcessLookupError:
+                if not stop_event.is_set():
+                    os._exit(0)
+                return
+            except PermissionError:
+                pass  # Existing process owned by a different user.
+            stop_event.wait(2)
+
+
 def run(config: GalleryConfig):
     if config.purge_cache and os.path.isdir(config.cache_dir):
         shutil.rmtree(config.cache_dir, ignore_errors=True)
     os.makedirs(config.cache_dir, exist_ok=True)
 
     server = GalleryServer(config)
+    if config.parent_pid:
+        server.bind_parent(config.parent_pid)
     if not server.library.roots:
         log("No valid media paths configured; the gallery will be empty.", "warn")
     log(f"v{__version__} - categories: {', '.join(server.library.categories()) or 'none'}")

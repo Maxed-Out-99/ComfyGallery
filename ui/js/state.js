@@ -22,14 +22,19 @@ export const prefs = {
     theme: "dark",
     sort: "mtime-desc",
     filter: "all",
-    layout: "grid",          // 'grid' | 'masonry'
+    layout: "masonry",       // 'grid' | 'masonry'
+    layoutVersion: 1,
     thumbSize: 200,
     videoLoop: true,
     videoMuted: false,
     infoOpen: false,
     wsWidth: 0,              // px; 0 = default
     wsLayout: 4,
+    wsMode: "grid",          // Multi-View: 'grid' | 'freeform'
+    wsFreeformSize: 220,
+    wsFreeformFit: true,
     slideshowSeconds: 4,
+    pinnedFolders: [],
 };
 
 export function loadPrefs() {
@@ -37,6 +42,12 @@ export function loadPrefs() {
         const stored = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
         for (const key of Object.keys(prefs)) {
             if (key in stored) prefs[key] = stored[key];
+        }
+        // Adopt the new default once; subsequent explicit layout choices stick.
+        if (stored.layoutVersion !== 1) {
+            prefs.layout = "masonry";
+            prefs.layoutVersion = 1;
+            savePrefs();
         }
     } catch { /* corrupted prefs: keep defaults */ }
 }
