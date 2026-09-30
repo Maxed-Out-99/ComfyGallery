@@ -353,6 +353,19 @@ async function main() {
   bridgeEnv.document.fire('pointermove', { target: sourceCard, pointerId: 4, buttons: 3, clientX: 30, clientY: 20 });
   assert.equal(outbound.at(-1).type, 'pointer-drag-cancel', 'right button chord cancels even when compatibility mouse events are suppressed');
   assert.equal(sourceCard.hasPointerCapture(4), false);
+  // A fast gesture can have no intermediate move before the release arrives.
+  bridgeEnv.document.fire('pointerdown', { target: sourceCard, button: 0, pointerId: 5, clientX: 20, clientY: 20 });
+  bridgeEnv.document.fire('pointerup', { target: sourceCard, button: 0, pointerId: 5, clientX: -100, clientY: 50 });
+  assert.equal(outbound.at(-2).type, 'pointer-drag-start');
+  assert.equal(outbound.at(-1).type, 'pointer-drag-release');
+  assert.equal(sourceCard.hasPointerCapture(5), false);
+  bridgeEnv.window.fire('message', { source: parent, origin: bridgeEnv.location.origin,
+    data: { channel: 'comfygallery-host', type: 'drag-finish' } });
+  bridgeEnv.document.fire('pointerdown', { target: sourceCard, button: 0, pointerId: 6, clientX: 20, clientY: 20 });
+  bridgeEnv.document.fire('pointermove', { target: sourceCard, pointerId: 6, buttons: 0, clientX: -100, clientY: 50 });
+  assert.equal(outbound.at(-2).type, 'pointer-drag-start');
+  assert.equal(outbound.at(-1).type, 'pointer-drag-release');
+  assert.equal(sourceCard.hasPointerCapture(6), false);
 
   const dropEnv = environment();
   const canvas = new Element('canvas');

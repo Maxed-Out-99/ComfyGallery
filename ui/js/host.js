@@ -80,6 +80,15 @@ function releaseCandidate() {
     if (candidate?.source.hasPointerCapture(candidate.id)) candidate.source.releasePointerCapture(candidate.id);
 }
 
+function startCandidateDrag(event) {
+    const candidate = pointerCandidate;
+    if (hostedDrag || !candidate || Math.hypot(event.clientX - candidate.x, event.clientY - candidate.y) < 5) return;
+    candidate.source.dispatchEvent(new DragEvent("dragstart", {
+        bubbles: true, cancelable: true, clientX: event.clientX, clientY: event.clientY,
+        dataTransfer: new DataTransfer(),
+    }));
+}
+
 // Start before Chromium enters native HTML dragging. Keep capture in the
 // source frame and forward its release, even across Electron frame boundaries.
 function initPointerDrags() {
@@ -111,23 +120,30 @@ function initPointerDrags() {
         if (!candidate || event.pointerId !== candidate.id) return;
         // Additional mouse buttons produce pointermove, not pointerdown, while
         // the left button is held. Compatibility mousedown may be suppressed.
-        if ((event.buttons & 2) || event.buttons === 0) {
+        if (event.buttons & 2) {
             event.preventDefault(); event.stopImmediatePropagation();
             notifyHost("pointer-drag-cancel");
             endHostedDrag();
             releaseCandidate();
             return;
         }
-        if (!hostedDrag && Math.hypot(event.clientX - candidate.x, event.clientY - candidate.y) >= 5) {
-            candidate.source.dispatchEvent(new DragEvent("dragstart", {
-                bubbles: true, cancelable: true, clientX: event.clientX, clientY: event.clientY,
-                dataTransfer: new DataTransfer(),
-            }));
+        // A quick release can arrive without an intermediate move with the
+        // button held. Treat its final position as the drag destination.
+        if (event.buttons === 0) {
+            startCandidateDrag(event);
+            if (hostedDrag) {
+                notifyHost("pointer-drag-release", { x: event.clientX, y: event.clientY });
+                ignoreClicksUntil = Date.now() + 250;
+            }
+            releaseCandidate();
+            return;
         }
+        startCandidateDrag(event);
         if (hostedDrag) notifyHost("pointer-drag-move", { x: event.clientX, y: event.clientY });
     }, true);
     document.addEventListener("pointerup", (event) => {
         if (!pointerCandidate || event.pointerId !== pointerCandidate.id || event.button !== 0) return;
+        startCandidateDrag(event);
         if (hostedDrag) {
             notifyHost("pointer-drag-release", { x: event.clientX, y: event.clientY });
             // Keep the payload until the parent's ordered drop/finish messages.
