@@ -44,7 +44,7 @@ const document = { createElement: () => ({ style: {} }), body };
 const env = { assert, window, body, document, AbortController, state: {}, prefs: { wsMode: 'freeform', wsFreeformFit: false },
     itemKey: (item) => item.name, getComputedStyle: () => ({ paddingTop: '0', paddingBottom: '0' }) };
 
-vm.runInNewContext(source('gallery/ui/js/collage.js') + source('gallery/ui/js/workspace.js') + `
+vm.runInNewContext(source('ui/js/collage.js') + source('ui/js/workspace.js') + `
     const nodes = [0, 1, 2].map((index) => ({ dataset: { slot: String(index) },
         attrs: {}, classList: { add() {}, remove() {}, toggle() {} },
         style: { left: index * 108 + 'px', top: '0px', width: '100px', height: '200px' },

@@ -16,7 +16,7 @@ async function main() {
         toast: (...args) => notices.push(args),
         api: { updateGallery: () => { requests++; return new Promise((resolve) => { finish = resolve; }); } },
     });
-    vm.runInContext(source('gallery/ui/js/toolbar.js'), context);
+    vm.runInContext(source('ui/js/toolbar.js'), context);
     const pending = context.updateGallery();
     assert.equal(button.disabled, true);
     assert.equal(button.textContent, 'Updating…');
@@ -42,7 +42,7 @@ async function main() {
         request = { url, options };
         return { ok: true, json: async () => ({ status: 'current' }) };
     } });
-    vm.runInContext(source('gallery/ui/js/api.js'), api);
+    vm.runInContext(source('ui/js/api.js'), api);
     await api.updateGallery();
     assert.equal(request.url, '/api/update');
     assert.equal(request.options.method, 'POST');
