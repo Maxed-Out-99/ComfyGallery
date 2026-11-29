@@ -4,6 +4,10 @@ An image and video gallery for ComfyUI when Windows File Explorer is annoying. ð
 
 <img width="2559" height="1392" alt="ComfyGallery main gallery" src="https://github.com/user-attachments/assets/375edaa2-218d-46e4-86ea-fddf3bfa6204" />
 
+## Feature Walkthrough
+
+https://github.com/user-attachments/assets/5e3cbd95-6162-4cb9-859d-f0647c9a50c4
+
 ## Install
 
 ```bash
