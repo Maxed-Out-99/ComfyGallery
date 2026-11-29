@@ -11,12 +11,12 @@ const moduleBody = (file) => source(file).replace(/^import .*;\r?\n/gm, '').repl
 async function main() {
     for (const file of ['workspace', 'grid', 'lightbox', 'drag', 'collage', 'state', 'host', 'thumbnail_menu']) {
         const result = spawnSync(process.execPath, ['--input-type=module', '--check'], {
-            input: source(`ui/js/${file}.js`), encoding: 'utf8',
+            input: source(`gallery/ui/js/${file}.js`), encoding: 'utf8',
         });
         assert.equal(result.status, 0, result.stderr);
     }
 
-    await vm.runInNewContext(moduleBody('ui/js/workspace.js') + `
+    await vm.runInNewContext(moduleBody('gallery/ui/js/workspace.js') + `
     (async () => {
         const a = { name: 'a.png', kind: 'image' };
         const b = { name: 'b.png', kind: 'image' };
@@ -107,7 +107,7 @@ async function main() {
         escapeHtml: (value) => value, setTimeout: () => 1, clearTimeout() {},
     });
 
-    vm.runInNewContext(moduleBody('ui/js/collage.js') + `
+    vm.runInNewContext(moduleBody('gallery/ui/js/collage.js') + `
         const check = (layout, ratios, width, height = Infinity) => {
             assert.equal(layout.boxes.length, ratios.length);
             assert.ok(layout.height <= height + .01);
@@ -139,7 +139,7 @@ async function main() {
         assert.equal(overlap.y, 208, 'overlap near the bottom resolves below the neighbour');
     `, { assert });
 
-    vm.runInNewContext(moduleBody('ui/js/collage.js') + moduleBody('ui/js/workspace.js') + `
+    vm.runInNewContext(moduleBody('gallery/ui/js/collage.js') + moduleBody('gallery/ui/js/workspace.js') + `
         const handlers = {};
         const classes = { add() {}, remove() {}, toggle() {} };
         const nodes = [0, 1, 2].map((index) => ({ dataset: { slot: String(index) },
@@ -184,7 +184,7 @@ async function main() {
     `, { assert, state: {}, prefs: {}, itemKey: (item) => item.name,
         getComputedStyle: () => ({ paddingTop: '0', paddingBottom: '0' }) });
 
-    vm.runInNewContext(moduleBody('ui/js/state.js') + `
+    vm.runInNewContext(moduleBody('gallery/ui/js/state.js') + `
         assert.equal(prefs.layout, 'masonry');
         assert.equal(prefs.wsMode, 'grid');
         loadPrefs();
@@ -205,7 +205,7 @@ async function main() {
         },
     });
 
-    vm.runInNewContext(moduleBody('ui/js/grid.js') + `
+    vm.runInNewContext(moduleBody('gallery/ui/js/grid.js') + `
         const cards = [1, .5, 2, 1, 1, .75].map((aspect) => ({
             dataset: { aspect },
             style: { removeProperty(key) { delete this[key === 'grid-column' ? 'gridColumn' : 'gridRow']; } },
@@ -228,7 +228,7 @@ async function main() {
         assert.ok(cards.every((card) => !card.style.gridRow && !card.style.gridColumn));
     `, { assert, prefs: { layout: 'masonry', thumbSize: 200 } });
 
-    vm.runInNewContext(moduleBody('ui/js/lightbox.js') + `
+    vm.runInNewContext(moduleBody('gallery/ui/js/lightbox.js') + `
         el.wrap = { style: {} }; el.stage = { style: {} }; el.zoomLevel = {};
         el.title = {}; el.counter = {}; el.image = {}; el.video = {}; el.videoControls = {};
         el.root = {};

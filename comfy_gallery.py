@@ -1,7 +1,7 @@
 """ComfyGallery entry point.
 
 Parses CLI arguments and starts the gallery server. All real logic lives in
-the `gallery` package; the frontend is served from `ui/`.
+the `gallery` package; the frontend is served from the package.
 """
 
 import argparse

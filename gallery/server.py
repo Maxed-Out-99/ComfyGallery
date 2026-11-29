@@ -24,7 +24,7 @@ from .thumbnails import ThumbnailCache
 from .updater import UpdateError, update_repository
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-UI_DIR = os.path.join(ROOT, "ui")
+UI_DIR = os.path.join(os.path.dirname(__file__), "ui")
 DEFAULT_CACHE_DIR = os.path.join(ROOT, "temp")
 SETTINGS_PATH = os.path.join(ROOT, "settings.json")
 FOLDER_PICKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "folder_picker.py")

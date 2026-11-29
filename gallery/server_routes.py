@@ -13,7 +13,7 @@ from pathlib import Path
 from aiohttp import web
 from server import PromptServer
 
-from .gallery import __version__ as LOCAL_GALLERY_VERSION
+from . import __version__ as LOCAL_GALLERY_VERSION
 
 
 HOST = "127.0.0.1"
@@ -31,11 +31,11 @@ def _gallery_url() -> str:
 
 
 def _comfyui_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    return Path(__file__).resolve().parents[3]
 
 
 def _gallery_script() -> Path:
-    return Path(__file__).resolve().parent / "comfy_gallery.py"
+    return Path(__file__).resolve().parents[1] / "comfy_gallery.py"
 
 
 def _is_local_request(request: web.Request) -> bool:

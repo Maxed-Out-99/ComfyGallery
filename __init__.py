@@ -1,4 +1,4 @@
-from . import server_routes  # noqa: F401
+from .gallery import server_routes  # noqa: F401
 
 WEB_DIRECTORY = "web"
 NODE_CLASS_MAPPINGS = {}

@@ -239,7 +239,7 @@ async function main() {
   menuEnv.location.href = 'http://127.0.0.1:8190';
   const copiedPaths = [];
   menuEnv.navigator.clipboard = { writeText: async (value) => copiedPaths.push(value) };
-  const menus = load('ui/js/thumbnail_menu.js', menuEnv, ['initMediaMenu']);
+  const menus = load('gallery/ui/js/thumbnail_menu.js', menuEnv, ['initMediaMenu']);
   const mediaItem = { name: 'example.png', category: 'output', path: 'example.png', kind: 'image' };
   const thumbnail = new Element('div');
   const viewerImage = new Element('img');
@@ -329,7 +329,7 @@ async function main() {
   bridgeEnv.DataTransfer = class {};
   bridgeEnv.DragEvent = class { constructor(type, init) { this.type = type; Object.assign(this, init); } };
   bridgeEnv.Event = class { constructor(type) { this.type = type; } };
-  const bridge = load('ui/js/host.js', bridgeEnv, ['initHostBridge', 'startHostedDrag']);
+  const bridge = load('gallery/ui/js/host.js', bridgeEnv, ['initHostBridge', 'startHostedDrag']);
   bridge.initHostBridge();
   bridgeEnv.window.fire('message', { source: parent, origin: bridgeEnv.location.origin,
     data: { channel: 'comfygallery-host', type: 'connect' } });
@@ -418,7 +418,7 @@ async function main() {
   gridEnv.state = { visible: [videoItem] };
   gridEnv.itemKey = (item) => `${item.category}::${item.path}`;
   gridEnv.requestAnimationFrame = () => 1; gridEnv.cancelAnimationFrame = () => {};
-  const grid = load('ui/js/grid.js', gridEnv, ['mediaAspect', 'learnVideoAspect']);
+  const grid = load('gallery/ui/js/grid.js', gridEnv, ['mediaAspect', 'learnVideoAspect']);
   const videoCard = new Element('div'); gridEnv.document.body.appendChild(videoCard);
   videoCard.dataset = { index: '0', key: gridEnv.itemKey(videoItem), aspect: String(16 / 9) };
   videoCard.style.setProperty = (key, value) => { videoCard.style[key] = value; };
