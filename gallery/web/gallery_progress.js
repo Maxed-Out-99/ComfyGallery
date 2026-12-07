@@ -131,64 +131,22 @@ function nodeLabel() {
   return apiNode?._meta?.title || apiNode?.class_type || graphNode?.title || `Node ${nodeId}`;
 }
 
-function injectStyles() {
-  if (document.getElementById("comfygallery-progress-style")) return;
-  const style = document.createElement("style");
-  style.id = "comfygallery-progress-style";
-  style.textContent = `
-.comfygallery-progress {
-  position: relative; flex: 0 0 20px; height: 20px; overflow: hidden;
-  background: var(--comfy-menu-bg, var(--bg-color, #17191f));
-  color: var(--fg-color, #eee); font: 11px/20px system-ui, sans-serif;
-}
-.comfygallery-progress-fill {
-  position: absolute; inset: 0 auto 0 0; width: 0; background: #008000;
-  transition: width 80ms linear;
-}
-.comfygallery-progress-label {
-  position: relative; display: block; padding: 0 9px; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px #000;
-}
-.comfygallery-progress[data-phase="error"] .comfygallery-progress-fill { background: #8f2934; }
-`;
-  document.head.appendChild(style);
-}
-
-export function createGalleryProgress() {
+export function subscribeGalleryProgress(listener) {
   initGalleryProgress();
-  injectStyles();
-  const element = document.createElement("div");
-  element.className = "comfygallery-progress";
-  element.setAttribute("role", "progressbar");
-  element.setAttribute("aria-label", "Workflow execution");
-  element.setAttribute("aria-valuemin", "0");
-  element.setAttribute("aria-valuemax", "100");
-  const steps = document.createElement("div");
-  steps.className = "comfygallery-progress-fill";
-  const label = document.createElement("span");
-  label.className = "comfygallery-progress-label";
-  element.append(steps, label);
-
   function render() {
     const running = connected && phase === "running";
-    const percent = maximum ? Math.min(100, Math.round(value / maximum * 100)) : 0;
-    let text = "Idle";
+    const percent = running && maximum ? Math.min(100, Math.round(value / maximum * 100)) : null;
+    let text = "";
     if (!connected) text = "Disconnected from ComfyUI";
     else if (phase === "error") text = errorText;
     else if (running) {
       text = nodeLabel();
       if (maximum) text += ` · ${value}/${maximum} (${percent}%)`;
     }
-    if (connected && queue) text += ` · Queue ${queue}`;
-    label.textContent = text;
-    element.title = text;
-    element.dataset.phase = phase;
-    steps.style.width = phase === "error" ? "100%" : running ? `${percent}%` : "0%";
-    element.setAttribute("aria-valuetext", text);
-    if (running && !maximum) element.removeAttribute("aria-valuenow");
-    else element.setAttribute("aria-valuenow", String(running ? percent : 0));
+    if (connected && queue) text += `${text ? " · " : ""}Queue ${queue}`;
+    listener({ text, percent, error: !connected || phase === "error" });
   }
   subscribers.add(render);
   render();
-  return { element, destroy: () => subscribers.delete(render) };
+  return () => subscribers.delete(render);
 }

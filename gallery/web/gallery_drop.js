@@ -1,5 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { clearDesktopDragItems, getDesktopDragItems, normalizeGalleryItems } from "./gallery_host.js";
+import { galleryDragEvent, galleryFileTransfer, galleryImageType, galleryNodeElement } from "./gallery_node_drop.js";
 
 const DRAG_TYPE = "application/x-comfygallery";
 const galleryOrigins = new Set(["http://127.0.0.1:8190"]);
@@ -65,17 +66,44 @@ async function loadEmbeddedWorkflow(item) {
   if (!Array.isArray(workflow?.nodes)) return false;
   // Use the same workflow loader as a normal file drop. Reading the embedded
   // JSON on the server also works when a browser's media parser lacks support
-  // for that image format, and avoids downloading the entire original first.
+  // for that media format, and avoids downloading the entire original first.
   const name = item.name.replace(/\.[^.]+$/, "");
   const result = await app.loadGraphData(workflow, true, true, name, { openSource: "file_drop" });
   if (result === false) throw new Error(`Could not load the workflow in ${item.name}`);
   return true;
 }
 
-async function importItems(items, workflowOnly = false) {
+async function importItems(items, { workflowOnly = false, event, target } = {}) {
+  let files;
+  if (event) {
+    const canvas = app.canvas;
+    try {
+      canvas.adjustMouseEvent(event);
+      canvas.graph_mouse[0] = event.canvasX;
+      canvas.graph_mouse[1] = event.canvasY;
+    } catch { /* workflow loading also works with older canvas APIs */ }
+
+    const nodeElement = galleryNodeElement(target);
+    const graph = canvas?.graph;
+    if (!workflowOnly && graph && items.every(galleryImageType) &&
+        (target === (canvas.canvas || app.canvasEl) || nodeElement)) {
+      const node = (nodeElement && graph.getNodeById?.(nodeElement.dataset.nodeId))
+        || graph.getNodeOnPos?.(event.canvasX, event.canvasY);
+      if (node?.onDragDrop) {
+        files = await Promise.all(items.map(fetchAsFile));
+        const point = { x: event.clientX, y: event.clientY };
+        const transfer = galleryFileTransfer(files);
+        const over = galleryDragEvent("dragover", point, transfer);
+        // Let ComfyUI's node validate, upload and select the image as it does
+        // for an OS file drop. A declined drop follows Gallery's usual route.
+        if ((!node.onDragOver || node.onDragOver(over)) &&
+            await node.onDragDrop(galleryDragEvent("drop", point, transfer))) return;
+      }
+    }
+  }
   if (items.length === 1 && await loadEmbeddedWorkflow(items[0])) return;
   if (workflowOnly) throw new Error("This file has no readable embedded workflow.");
-  const files = await Promise.all(items.map(fetchAsFile));
+  files ??= await Promise.all(items.map(fetchAsFile));
   const images = files.filter((file) => file.type.startsWith("image/"));
   if (images.length > 1 && app.handleFileList) {
     await app.handleFileList(images);
@@ -99,15 +127,8 @@ export function registerGalleryDropHandler(showToast) {
     if (importing) { reject(new Error("Wait for the current gallery import to finish.")); return; }
     importing = true;
     try {
-      if (point) {
-        try {
-          const event = new MouseEvent("drop", { clientX: point.x, clientY: point.y });
-          app.canvas.adjustMouseEvent(event);
-          app.canvas.graph_mouse[0] = event.canvasX;
-          app.canvas.graph_mouse[1] = event.canvasY;
-        } catch { /* workflow loading must also work with newer canvas APIs */ }
-      }
-      await importItems(items, workflowOnly);
+      const event = point && new MouseEvent("drop", { clientX: point.x, clientY: point.y });
+      await importItems(items, { workflowOnly, event, target: point?.target });
       resolve();
     } catch (error) {
       if (!quiet) showToast("error", "ComfyGallery", `Could not open media: ${error.message || error}`);
@@ -142,13 +163,8 @@ export function registerGalleryDropHandler(showToast) {
       showToast("info", "ComfyGallery", "Wait for the current gallery drop to finish.");
       return;
     }
-    try {
-      app.canvas.adjustMouseEvent(event);
-      app.canvas.graph_mouse[0] = event.canvasX;
-      app.canvas.graph_mouse[1] = event.canvasY;
-    } catch { /* older canvas API: keep the last known position */ }
     importing = true;
-    importItems(items)
+    importItems(items, { event, target: event.target })
       .catch((error) => showToast("error", "ComfyGallery", `Drop failed: ${error.message || error}`))
       .finally(() => { importing = false; });
   }, true);

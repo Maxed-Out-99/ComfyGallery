@@ -3,10 +3,7 @@ import * as api from "./api.js";
 import { requestHost } from "./host.js";
 import { toast, confirmDialog } from "./ui.js";
 
-async function copyImage(item) {
-    if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
-        throw new Error("Image copying is unavailable in this browser.");
-    }
+async function prepareClipboardImage(item) {
     const response = await fetch(item.kind === "video" ? api.thumbUrl(item) : api.fileUrl(item));
     if (!response.ok) throw new Error(`Could not read image (HTTP ${response.status}).`);
     const bitmap = await createImageBitmap(await response.blob());
@@ -17,7 +14,17 @@ async function copyImage(item) {
     bitmap.close();
     const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!png) throw new Error("Could not prepare image for the clipboard.");
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    return png;
+}
+
+async function copyImage(item) {
+    if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+        throw new Error("Image copying is unavailable in this browser.");
+    }
+    // Request the write during the click. The browser can wait for the PNG
+    // even if the user switches apps while Gallery is preparing it.
+    const png = prepareClipboardImage(item);
+    await Promise.all([png, navigator.clipboard.write([new ClipboardItem({ "image/png": png })])]);
     toast("Image copied", "success");
 }
 
@@ -69,10 +76,14 @@ export function initContextMenu(container, resolveTarget, actionsFor) {
             button.type = "button";
             button.setAttribute("role", "menuitem");
             button.textContent = label;
-            button.addEventListener("click", (click) => {
+            button.addEventListener("click", async (click) => {
                 click.stopPropagation();
                 close();
-                Promise.resolve().then(action).catch((error) => toast(error.message || String(error), "error", 6000));
+                try {
+                    await action();
+                } catch (error) {
+                    toast(error.message || String(error), "error", 6000);
+                }
             });
             menu.appendChild(button);
         }

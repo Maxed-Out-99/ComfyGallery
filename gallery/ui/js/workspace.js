@@ -734,7 +734,7 @@ function initDragAndDrop() {
         if (slot.a || isCompareStage) {
             ensureDropSplit(slotEl, isCompareStage);
             const rect = slotEl.getBoundingClientRect();
-            const rightHalf = (event.clientX - rect.left) / rect.width > 0.5;
+            const rightHalf = compareDropSide(slot, (event.clientX - rect.left) / rect.width > 0.5, isCompareStage);
             const zones = slotEl.querySelectorAll(".ws-drop-zone");
             zones[0]?.classList.toggle("hot", !rightHalf);
             zones[1]?.classList.toggle("hot", rightHalf);
@@ -795,7 +795,7 @@ function initDragAndDrop() {
         }
         const slot = getSlot(slotIndex);
         const rect = slotEl.getBoundingClientRect();
-        const rightHalf = (event.clientX - rect.left) / rect.width > 0.5;
+        const rightHalf = compareDropSide(slot, (event.clientX - rect.left) / rect.width > 0.5, mode === "compare");
         clearDropHints(slotEl);
 
         if (mode === "compare") {
@@ -847,6 +847,13 @@ function openSlot(slotIndex, useB = false) {
     const index = entries.findIndex((entry) => entry.index === (mode === "multi" ? slotIndex : 0)
         && entry.side === (useB ? "b" : "a"));
     if (index >= 0) openLightbox(index, entries.map((entry) => entry.item));
+}
+
+// Complete the pair before replacing either side. Use the same choice for
+// the hover hint and the actual drop, including when B was populated first.
+function compareDropSide(slot, rightHalf, isCompareStage) {
+    if (isCompareStage && !!slot.a !== !!slot.b) return !!slot.a;
+    return rightHalf;
 }
 
 function ensureDropSplit(slotEl, isCompareStage) {

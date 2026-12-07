@@ -472,11 +472,6 @@ async function renderInfoPanel(item) {
         el.metaMatches.innerHTML = "";
     }
 
-    if (item.kind === "video") {
-        el.metaGen.innerHTML = `<h4>Generation</h4><div class="meta-empty">No embedded metadata in videos.</div>`;
-        return;
-    }
-
     el.metaGen.innerHTML = `<h4>Generation</h4><div class="meta-empty">Loading…</div>`;
     const key = itemKey(item);
     let meta = metaCache.get(key);
@@ -490,7 +485,11 @@ async function renderInfoPanel(item) {
     }
     if (itemKey(current() || {}) !== key) return; // user moved on
 
-    if (!meta || (!meta.has_prompt && !meta.has_workflow)) {
+    if (!meta) {
+        el.metaGen.innerHTML = `<h4>Generation</h4><div class="meta-empty">Couldn’t read generation metadata.</div>`;
+        return;
+    }
+    if (!meta.has_prompt && !meta.has_workflow) {
         el.metaGen.innerHTML = `<h4>Generation</h4><div class="meta-empty">No generation metadata embedded in this file.</div>`;
         return;
     }
@@ -508,9 +507,13 @@ async function renderInfoPanel(item) {
 
     if (meta.prompt) {
         html += `<div class="meta-block"><h4>Prompt</h4><pre>${escapeHtml(meta.prompt)}</pre><button class="copy-btn" data-copy="prompt" title="Copy prompt">${COPY_ICON}</button></div>`;
+    } else if (meta.prompt_unresolved) {
+        html += `<div class="meta-block"><h4>Prompt</h4><div class="meta-empty">Couldn’t resolve the prompt text from the saved nodes.</div></div>`;
     }
     if (meta.negative_prompt) {
         html += `<div class="meta-block"><h4>Negative prompt</h4><pre>${escapeHtml(meta.negative_prompt)}</pre><button class="copy-btn" data-copy="negative" title="Copy negative prompt">${COPY_ICON}</button></div>`;
+    } else if (meta.negative_prompt_unresolved) {
+        html += `<div class="meta-block"><h4>Negative prompt</h4><div class="meta-empty">Couldn’t resolve the prompt text from the saved nodes.</div></div>`;
     }
     if (meta.has_workflow) {
         html += `<button class="text-btn workflow-btn" data-workflow>Download workflow JSON</button>`;

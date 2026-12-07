@@ -149,6 +149,10 @@ class GalleryServer:
             _name, error = self.library.add_root(entry["path"], entry.get("label"), custom=True)
             if error:
                 log(f"Added folder unavailable - {error}", "warn")
+        for name, path in self.library.roots.items():
+            label = self.settings.folder_labels.get(os.path.normcase(path))
+            if label:
+                self.library.labels[name] = label
 
     # -- basic pages ---------------------------------------------------
 
@@ -232,9 +236,36 @@ class GalleryServer:
         if error:
             return web.json_response({"error": error}, status=400)
 
-        self.settings.add_folder(self.library.base_path(name), name)
-        log(f"Added folder '{name}' -> {self.library.base_path(name)}")
+        base = self.library.base_path(name)
+        if not self.settings.add_folder(base, name):
+            self.library.remove_root(name)
+            return web.json_response({"error": "Could not save the folder."}, status=500)
+        log(f"Added folder '{name}' -> {base}")
         return web.json_response({"added": name, "config": self._config_payload()})
+
+    async def api_rename_folder(self, request):
+        if not _is_trusted_local_request(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(payload, dict):
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+
+        name = payload.get("name")
+        label = payload.get("label")
+        if not isinstance(label, str) or not label.strip():
+            return web.json_response({"error": "Enter a display name."}, status=400)
+        base = self.library.base_path(name) if isinstance(name, str) else None
+        if base is None:
+            return web.json_response({"error": "Folder not found."}, status=404)
+
+        label = label.strip()
+        if not self.settings.set_folder_label(base, label):
+            return web.json_response({"error": "Could not save the display name."}, status=500)
+        self.library.labels[name] = label
+        return web.json_response({"config": self._config_payload()})
 
     async def api_remove_folder(self, request):
         if not _is_trusted_local_request(request):
@@ -245,10 +276,12 @@ class GalleryServer:
             return web.json_response({"error": "Invalid JSON body"}, status=400)
 
         name = (payload.get("name") or "").strip()
-        if not self.library.remove_root(name):
+        if name not in self.library.custom:
             return web.json_response({"error": f"“{name}” isn't a folder you added."}, status=400)
 
-        self.settings.remove_label(name)
+        if not self.settings.remove_folder(self.library.base_path(name)):
+            return web.json_response({"error": "Could not save the folder list."}, status=500)
+        self.library.remove_root(name)
         log(f"Removed folder '{name}' from the gallery (files untouched)")
         return web.json_response({"removed": name, "config": self._config_payload()})
 
@@ -566,6 +599,7 @@ class GalleryServer:
         app.router.add_post("/api/bind-parent", self.api_bind_parent)
         app.router.add_post("/api/folders/pick", self.api_pick_folder)
         app.router.add_post("/api/folders/add", self.api_add_folder)
+        app.router.add_post("/api/folders/rename", self.api_rename_folder)
         app.router.add_post("/api/folders/remove", self.api_remove_folder)
         app.router.add_get("/api/search/stream", self.api_search_stream)
         app.router.add_static("/ui/", UI_DIR)

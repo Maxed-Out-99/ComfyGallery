@@ -1,6 +1,9 @@
-"""Extraction of ComfyUI workflow/prompt metadata embedded in images."""
+"""Extraction of ComfyUI workflow/prompt metadata embedded in media."""
 
 import json
+from pathlib import Path
+
+import av
 
 from PIL import Image
 
@@ -48,6 +51,37 @@ def parse_json_field(value):
         return None
 
 
+def read_video_text_fields(full_path):
+    """Read container tags without decoding frames or loading the whole video."""
+    try:
+        with av.open(str(full_path), mode="r") as container:
+            # Some muxers put metadata on the video stream instead. Container
+            # tags take precedence; Matroska/WebM commonly uppercases keys.
+            tags = {str(key).lower(): value for key, value in container.metadata.items()}
+            for stream in container.streams.video:
+                for key, value in stream.metadata.items():
+                    tags.setdefault(str(key).lower(), value)
+    except (av.FFmpegError, OSError, ValueError):
+        return {}
+
+    fields = {key: tags[key] for key in ("workflow", "prompt") if key in tags}
+    # ComfyUI video writers can store a JSON metadata object in the comment
+    # tag, while VideoHelperSuite writes workflow/prompt as separate tags.
+    comment = parse_json_field(tags.get("comment"))
+    if isinstance(comment, dict):
+        for key in ("workflow", "prompt"):
+            if key in comment and not parse_json_field(fields.get(key)):
+                value = comment[key]
+                fields[key] = value if isinstance(value, str) else json.dumps(value)
+    return fields
+
+
+def read_media_text_fields(full_path):
+    if Path(full_path).suffix.lower() in {".mp4", ".webm", ".mov"}:
+        return read_video_text_fields(full_path)
+    return read_image_text_fields(full_path)
+
+
 def normalize_prompt_nodes(prompt_data):
     nodes = {}
     if isinstance(prompt_data, dict):
@@ -77,24 +111,145 @@ def get_node_inputs(node):
     return {}
 
 
-def extract_text_from_node(node):
-    inputs = get_node_inputs(node)
-    for key in ("text", "prompt", "string"):
-        value = inputs.get(key)
-        if isinstance(value, str) and value:
-            return value
-    return None
+STRING_NODES = {"primitivestring", "primitivestringmultiline"}
+CONDITIONING_PASSTHROUGH = {
+    "conditioningsetarea", "conditioningsetmask", "conditioningsettimesteprange",
+    "fluxguidance", "fluxdisableguidance",
+}
+MAX_TRACE_DEPTH = 64
+MAX_PROMPT_LENGTH = 256_000
 
 
-def get_linked_node_id(link):
-    if isinstance(link, (list, tuple)) and link:
-        return str(link[0])
-    if isinstance(link, str):
-        return str(link)
-    return None
+def node_type(node):
+    return str(node.get("class_type") or node.get("type") or "").lower()
 
 
-def extract_prompt_metadata(prompt_data):
+def widget_names(kind):
+    if kind in STRING_NODES:
+        return ("value",)
+    if kind == "stringconcatenate":
+        return ("string_a", "string_b", "delimiter")
+    if kind in {"cliptextencode", "krea2promptweight"}:
+        return ("text",)
+    return ()
+
+
+def workflow_prompt_nodes(workflow):
+    """Read the saved editor graph's links and known widget layouts."""
+    if not isinstance(workflow, dict) or not isinstance(workflow.get("nodes"), list):
+        return {}
+    links = {}
+    raw_links = workflow.get("links")
+    for link in raw_links if isinstance(raw_links, list) else []:
+        if isinstance(link, list) and len(link) >= 6:
+            link_id, origin_id, origin_slot, target_id, target_slot, _ = link[:6]
+        elif isinstance(link, dict):
+            link_id, origin_id, origin_slot, target_id, target_slot = (
+                link.get(key) for key in ("id", "origin_id", "origin_slot", "target_id", "target_slot")
+            )
+        else:
+            continue
+        if type(target_slot) is int:
+            links[str(link_id), str(target_id), target_slot] = [origin_id, origin_slot]
+
+    nodes = {}
+    for node_id, node in normalize_prompt_nodes(workflow).items():
+        kind = node_type(node)
+        widgets = node.get("widgets_values")
+        inputs = dict(zip(widget_names(kind), widgets)) if isinstance(widgets, list) else {}
+        slots = node.get("inputs")
+        for index, slot in enumerate(slots if isinstance(slots, list) else []):
+            if isinstance(slot, dict) and isinstance(slot.get("name"), str) and slot.get("link") is not None:
+                # A wire overrides the saved widget, even when its source is missing.
+                inputs[slot["name"]] = links.get((str(slot["link"]), node_id, index), [])
+        nodes[node_id] = {"class_type": kind, "inputs": inputs}
+    return nodes
+
+
+class PromptTrace:
+    def __init__(self, nodes):
+        self.nodes = nodes
+        self.text_cache = {}
+
+    def linked_node(self, link, *, legacy_id=False):
+        if legacy_id and isinstance(link, str):
+            link = [link, 0]
+        if (isinstance(link, (tuple, list)) and len(link) == 2
+                and type(link[0]) in (str, int) and type(link[1]) is int):
+            node_id, output = str(link[0]), link[1]
+            node = self.nodes.get(node_id)
+            if isinstance(node, dict):
+                return node_id, output, node
+        return None, None, {}
+
+    def text(self, value, depth=0):
+        if isinstance(value, str):
+            return value if len(value) <= MAX_PROMPT_LENGTH else None
+        if depth >= MAX_TRACE_DEPTH:
+            return None
+        node_id, output, node = self.linked_node(value)
+        if output != 0:
+            return None
+        key = (node_id, depth)
+        if key not in self.text_cache:
+            inputs = get_node_inputs(node)
+            result = None
+            kind = node_type(node)
+            if kind in STRING_NODES:
+                result = self.text(inputs.get("value"), depth + 1)
+            elif kind == "stringconcatenate":
+                first = self.text(inputs.get("string_a"), depth + 1)
+                second = self.text(inputs.get("string_b"), depth + 1)
+                delimiter = self.text(inputs.get("delimiter", ""), depth + 1)
+                if None not in (first, second, delimiter) and len(first) + len(second) + len(delimiter) <= MAX_PROMPT_LENGTH:
+                    result = delimiter.join((first, second))
+            self.text_cache[key] = result
+        return self.text_cache[key]
+
+    def conditioning(self, link, depth=0):
+        if depth >= MAX_TRACE_DEPTH:
+            return None
+        _, output, node = self.linked_node(link, legacy_id=True)
+        inputs = get_node_inputs(node)
+        kind = node_type(node)
+        if (output == 0 and "cliptextencode" in kind) or (output == 1 and kind == "krea2promptweight"):
+            for name in ("text", "prompt", "string"):
+                if name in inputs:
+                    return self.text(inputs[name])
+        if output == 0 and kind == "conditioningzeroout":
+            return ""
+        if output == 0 and kind in CONDITIONING_PASSTHROUGH:
+            return self.conditioning(inputs.get("conditioning"), depth + 1)
+        if output in (0, 1) and kind == "controlnetapplyadvanced":
+            return self.conditioning(inputs.get(("positive", "negative")[output]), depth + 1)
+        return None
+
+
+def sampler_prompt_links(trace):
+    links = {"positive": [], "negative": []}
+    for node in trace.nodes.values():
+        if not isinstance(node, dict):
+            continue
+        kind = node_type(node)
+        inputs = get_node_inputs(node)
+        if kind == "samplercustomadvanced":
+            _, output, guider = trace.linked_node(inputs.get("guider"))
+            if output != 0 or node_type(guider) not in {"basicguider", "cfgguider"}:
+                if "guider" in inputs:
+                    links["positive"].append(None)
+                continue
+            inputs = get_node_inputs(guider)
+            if node_type(guider) == "basicguider":
+                inputs = {"positive": inputs.get("conditioning")}
+        elif "ksampler" not in kind and kind != "samplercustom":
+            continue
+        for role in links:
+            if role in inputs:
+                links[role].append(inputs[role])
+    return links
+
+
+def extract_prompt_metadata(prompt_data, workflow=None):
     metadata = {
         "model": None,
         "sampler": None,
@@ -106,23 +261,15 @@ def extract_prompt_metadata(prompt_data):
         "height": None,
         "prompt": None,
         "negative_prompt": None,
+        "prompt_unresolved": False,
+        "negative_prompt_unresolved": False,
     }
     nodes = normalize_prompt_nodes(prompt_data)
-    if not nodes:
-        return metadata
-
-    clip_texts = []
     for node in nodes.values():
         if not isinstance(node, dict):
             continue
-        class_type = node.get("class_type") or node.get("type") or ""
-        class_type_lower = str(class_type).lower()
+        class_type_lower = node_type(node)
         inputs = get_node_inputs(node)
-
-        if "cliptextencode" in class_type_lower:
-            text_value = extract_text_from_node(node)
-            if text_value:
-                clip_texts.append(text_value)
 
         if metadata["width"] is None or metadata["height"] is None:
             width = inputs.get("width")
@@ -152,41 +299,39 @@ def extract_prompt_metadata(prompt_data):
             if metadata["cfg"] is None:
                 metadata["cfg"] = inputs.get("cfg")
             if metadata["seed"] is None:
-                metadata["seed"] = inputs.get("seed") or inputs.get("noise_seed")
+                    metadata["seed"] = inputs.get("seed") or inputs.get("noise_seed")
 
-            if metadata["prompt"] is None:
-                node_id = get_linked_node_id(inputs.get("positive"))
-                if node_id and node_id in nodes:
-                    text_value = extract_text_from_node(nodes.get(node_id))
-                    if text_value:
-                        metadata["prompt"] = text_value
-            if metadata["negative_prompt"] is None:
-                node_id = get_linked_node_id(inputs.get("negative"))
-                if node_id and node_id in nodes:
-                    text_value = extract_text_from_node(nodes.get(node_id))
-                    if text_value:
-                        metadata["negative_prompt"] = text_value
+    # The execution graph takes precedence over editor widgets, which may
+    # contain queued defaults or text from disconnected nodes.
+    if not any(isinstance(node, dict) and node_type(node) for node in nodes.values()):
+        nodes = workflow_prompt_nodes(workflow)
+    trace = PromptTrace(nodes)
+    links = sampler_prompt_links(trace)
 
-    if metadata["prompt"] is None and clip_texts:
-        metadata["prompt"] = clip_texts[0]
-    if metadata["negative_prompt"] is None and len(clip_texts) > 1:
-        metadata["negative_prompt"] = clip_texts[1]
+    for role, field in (("positive", "prompt"), ("negative", "negative_prompt")):
+        if not links[role]:
+            continue
+        texts = {trace.conditioning(link) for link in links[role]}
+        if len(texts) == 1 and None not in texts:
+            metadata[field] = texts.pop()
+        else:
+            metadata[field + "_unresolved"] = True
 
     return metadata
 
 
 def get_workflow(full_path):
     """The raw workflow JSON embedded in the file, or None."""
-    text_fields = read_image_text_fields(full_path)
+    text_fields = read_media_text_fields(full_path)
     return parse_json_field(text_fields.get("workflow"))
 
 
 def build_metadata(full_path):
     """Generation metadata plus workflow/prompt availability flags."""
-    text_fields = read_image_text_fields(full_path)
+    text_fields = read_media_text_fields(full_path)
     workflow = parse_json_field(text_fields.get("workflow"))
     prompt = parse_json_field(text_fields.get("prompt"))
-    metadata = extract_prompt_metadata(prompt)
+    metadata = extract_prompt_metadata(prompt, workflow)
     metadata["has_workflow"] = bool(workflow)
     metadata["has_prompt"] = bool(prompt)
     return metadata

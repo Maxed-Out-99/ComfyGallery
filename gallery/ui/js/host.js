@@ -7,6 +7,7 @@ const CHANNEL = "comfygallery-host";
 let hostOrigin = null;
 let hostWindow = null;
 let dockButton = null;
+let stopButton = null;
 let hostedDrag = null;
 let ignoreClicksUntil = 0;
 let pointerCandidate = null;
@@ -53,10 +54,10 @@ function routeHostedDrag(type, data) {
     const target = document.elementFromPoint(data.x, data.y);
     const transfer = new DataTransfer();
     transfer.effectAllowed = "copyMove";
-    const dispatch = (element, name) => element?.dispatchEvent(new DragEvent(name, {
-        bubbles: true, cancelable: true, clientX: data.x, clientY: data.y, dataTransfer: transfer,
+    const dispatch = (element, name, relatedTarget = null) => element?.dispatchEvent(new DragEvent(name, {
+        bubbles: true, cancelable: true, clientX: data.x, clientY: data.y, dataTransfer: transfer, relatedTarget,
     }));
-    if (hostedDrag.target && hostedDrag.target !== target) dispatch(hostedDrag.target, "dragleave");
+    if (hostedDrag.target && hostedDrag.target !== target) dispatch(hostedDrag.target, "dragleave", target);
     hostedDrag.target = target;
     if (type === "drag-over") {
         dispatch(target, "dragover");
@@ -175,10 +176,12 @@ function initPointerDrags() {
 
 function addControls() {
     if (dockButton) return;
-    const controls = document.querySelector("#topbar");
+    const controls = document.querySelector("#gallery-toolbar");
     if (!controls) return;
     const group = document.createElement("div");
     group.className = "host-controls";
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Gallery window controls");
     dockButton = document.createElement("button");
     dockButton.className = "icon-btn";
     dockButton.type = "button";
@@ -189,16 +192,20 @@ function addControls() {
     minimize.title = "Minimize Gallery (keep server running)";
     minimize.setAttribute("aria-label", minimize.title);
     minimize.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-    minimize.addEventListener("click", () => notifyHost("close"));
-    const stop = document.createElement("button");
-    stop.className = "icon-btn host-stop";
-    stop.type = "button";
-    stop.title = "Close Gallery and stop its background server";
-    stop.setAttribute("aria-label", stop.title);
-    stop.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-    stop.addEventListener("click", () => notifyHost("stop-server"));
-    group.append(minimize, dockButton, stop);
-    controls.prepend(group);
+    minimize.addEventListener("click", () => notifyHost("minimize"));
+    stopButton = document.createElement("button");
+    stopButton.className = "icon-btn host-stop";
+    stopButton.type = "button";
+    stopButton.title = "Close Gallery and stop its background server";
+    stopButton.setAttribute("aria-label", stopButton.title);
+    stopButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+    stopButton.addEventListener("click", () => {
+        if (stopButton.disabled) return;
+        stopButton.disabled = true;
+        notifyHost("stop-server");
+    });
+    group.append(minimize, dockButton, stopButton);
+    controls.append(group);
 }
 
 function updateControls(docked) {
@@ -217,6 +224,22 @@ export function initHostBridge() {
     const parent = window.parent !== window ? window.parent : window.opener;
     if (!parent) return;
     initPointerDrags();
+    const embedded = window.parent !== window;
+    let shortcut = null;
+    if (embedded) {
+        // Keyboard events in the embedded Gallery do not reach ComfyUI.
+        window.addEventListener("keydown", (event) => {
+            if (!shortcut || event.isComposing || event.key.toLowerCase() !== shortcut.key.toLowerCase() ||
+                (event.ctrlKey || event.metaKey) !== shortcut.ctrl || event.altKey !== shortcut.alt ||
+                event.shiftKey !== shortcut.shift) return;
+            const target = event.composedPath()[0];
+            if (target?.isContentEditable || target?.closest?.("input, textarea, select")) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (!event.repeat) notifyHost("minimize");
+        }, true);
+        window.addEventListener("focus", () => notifyHost("shortcut-focus"));
+    }
     window.addEventListener("message", (event) => {
         if (event.source !== parent || event.origin !== expected) return;
         const data = event.data;
@@ -224,13 +247,31 @@ export function initHostBridge() {
         if (data.type === "connect") {
             hostOrigin = expected;
             hostWindow = parent;
-            if (window.parent !== window) {
+            if (embedded) {
+                shortcut = data.combo;
+                document.documentElement.classList.add("gallery-embedded");
                 addControls();
                 updateControls(Boolean(data.docked));
             }
             notifyHost("ready");
+        } else if (data.type === "shortcut" && hostOrigin) {
+            shortcut = data.combo;
         } else if (data.type === "state" && hostOrigin) {
             updateControls(Boolean(data.docked));
+        } else if (data.type === "progress" && hostOrigin && embedded) {
+            const status = document.getElementById("host-job-status");
+            if (status && typeof data.text === "string") {
+                status.hidden = !data.text;
+                status.textContent = status.title = data.text;
+                const percent = Number.isFinite(data.percent) ? Math.max(0, Math.min(100, data.percent)) : null;
+                if (percent === null) status.removeAttribute("aria-valuenow");
+                else status.setAttribute("aria-valuenow", String(percent));
+                status.setAttribute("aria-valuetext", data.text);
+                status.style.setProperty("--job-progress", `${percent ?? 0}%`);
+                status.dataset.error = String(Boolean(data.error));
+            }
+        } else if (data.type === "minimized" && hostOrigin) {
+            for (const video of document.querySelectorAll("video")) video.pause();
         } else if (data.type === "result") {
             const pending = requests.get(data.requestId);
             if (!pending) return;
@@ -239,6 +280,7 @@ export function initHostBridge() {
             if (data.ok) pending.resolve();
             else pending.reject(new Error(data.error || "Could not open workflow."));
         } else if (data.type === "stop-error") {
+            if (stopButton) stopButton.disabled = false;
             toast(data.error || "Could not stop the gallery server.", "error", 6000);
         } else if (data.type === "drag-over" || data.type === "drag-drop") {
             routeHostedDrag(data.type, data);

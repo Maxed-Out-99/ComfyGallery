@@ -23,10 +23,10 @@ Click **Gallery** in the ComfyUI top menu.
 
 <img width="2559" height="1391" alt="ComfyGallery launch button" src="https://github.com/user-attachments/assets/41e667e0-d628-44e7-84b1-144b97296442" />
 
-- **ComfyUI Desktop:** Gallery can open inside the existing Desktop window.
+- **ComfyUI Desktop (v1 or v2):** Gallery opens inside the existing Desktop window. Press `G` to show or hide it while keeping your place. To change the key, find **Toggle ComfyGallery** in ComfyUI’s keybinding settings. Use the upper-right controls to minimize Gallery, dock or expand it, or close Gallery and stop its server. Drag the edge facing the canvas to resize a docked Gallery. Alt-drag that edge or drag the outside edge to move Gallery. Its position and width are remembered.
 - **Portable or browser installs:** Gallery opens in a browser tab at `http://127.0.0.1:8190`.
 
-You can also run it on it's own with `Launch.bat` on Windows or `Launch.sh` on Linux/macOS.
+To run Gallery on its own, use `Launch Comfy Gallery.bat` on Windows or `Launch Comfy Gallery.sh` on Linux/macOS.
 
 ## Updating
 

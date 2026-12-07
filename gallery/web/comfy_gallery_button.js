@@ -1,12 +1,16 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { isDesktopHost, openDesktopGallery, connectBrowserGallery } from "./gallery_host.js";
+import { isDesktopHost, openDesktopGallery, minimizeDesktopGallery, connectBrowserGallery } from "./gallery_host.js";
 import { registerGalleryDropHandler, registerGalleryOrigin } from "./gallery_drop.js";
 import { initGalleryProgress } from "./gallery_progress.js";
 
 const BUTTON_ID = "comfygallery-launch-button";
 const EXTENSION_NAME = "Comfy.ComfyGalleryButton";
+const TOGGLE_COMMAND = "ComfyGallery.Toggle";
+const DEFAULT_TOGGLE_COMBO = { key: "g" };
 let launchPending = false;
+let launchLabel;
+let launchButton;
 
 function showToast(severity, summary, detail) {
   const toast = app.extensionManager?.toast;
@@ -51,7 +55,11 @@ async function launchGallery() {
     if (desktop) {
       // Desktop sends window.open() to the OS browser. An iframe renders in
       // the existing Electron app and also keeps gallery CSS/shortcuts isolated.
-      openDesktopGallery(targetUrl);
+      openDesktopGallery(targetUrl, {
+        reload: ["started", "restarted"].includes(payload.status),
+        getShortcut: getDesktopShortcut,
+        onViewChange: updateLaunchButton,
+      });
     } else if (!browserTab.closed) {
       browserTab.location.replace(connectBrowserGallery(browserTab, targetUrl));
     }
@@ -67,6 +75,27 @@ async function launchGallery() {
   }
 }
 
+function getDesktopShortcut() {
+  const command = app.extensionManager?.command?.commands?.find(({ id }) => id === TOGGLE_COMMAND);
+  const combo = command ? command.keybinding?.combo : DEFAULT_TOGGLE_COMBO;
+  return combo ? { key: combo.key, ctrl: Boolean(combo.ctrl), alt: Boolean(combo.alt), shift: Boolean(combo.shift) } : null;
+}
+
+function toggleDesktopGallery() {
+  if (!minimizeDesktopGallery()) return launchGallery();
+}
+
+function suppressShortcutRepeat(event) {
+  if (!event.repeat || event.isComposing) return;
+  const target = event.composedPath()[0];
+  if (target?.isContentEditable || target?.closest?.("input, textarea, select")) return;
+  const combo = getDesktopShortcut();
+  if (!combo || event.key.toLowerCase() !== combo.key.toLowerCase() ||
+      (event.ctrlKey || event.metaKey) !== combo.ctrl || event.altKey !== combo.alt || event.shiftKey !== combo.shift) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
 
 function createLegacyButton() {
   const menu = document.querySelector(".comfy-menu");
@@ -78,6 +107,7 @@ function createLegacyButton() {
   button.id = BUTTON_ID;
   button.textContent = "Gallery";
   button.onclick = launchGallery;
+  launchButton = launchLabel = button;
   menu.append(button);
 }
 
@@ -124,8 +154,17 @@ function injectStyles() {
   align-items: center;
   gap: calc(var(--spacing, 0.25rem) * 2);
 }
+
 `;
   document.head.appendChild(style);
+}
+
+function updateLaunchButton(state) {
+  if (!launchLabel) return;
+  const minimized = state === "minimized";
+  launchLabel.textContent = minimized ? "Restore Gallery" : "Gallery";
+  launchButton.title = minimized ? "Restore Gallery" : "Open ComfyGallery";
+  launchButton.setAttribute("aria-expanded", String(state === "open"));
 }
 
 async function createModernButton() {
@@ -142,7 +181,10 @@ async function createModernButton() {
   const { ComfyButton } = await import("../../scripts/ui/components/button.js");
   const label = document.createElement("span");
   label.className = "comfygallery-button-content";
-  label.innerHTML = '<i class="icon-[lucide--images] size-4"></i><span>Gallery</span>';
+  label.innerHTML = '<i class="icon-[lucide--images] size-4"></i>';
+  const text = document.createElement("span");
+  text.textContent = "Gallery";
+  label.append(text);
 
   const button = new ComfyButton({
     content: label,
@@ -152,15 +194,22 @@ async function createModernButton() {
   });
 
   button.element.id = BUTTON_ID;
+  launchButton = button.element;
+  launchLabel = text;
   app.menu.actionsGroup.element.after(button.element);
   return true;
 }
 
 app.registerExtension({
   name: EXTENSION_NAME,
+  ...(isDesktopHost() && {
+    commands: [{ id: TOGGLE_COMMAND, label: "Toggle ComfyGallery", function: toggleDesktopGallery }],
+    keybindings: [{ commandId: TOGGLE_COMMAND, combo: DEFAULT_TOGGLE_COMBO }],
+  }),
   async setup() {
     registerGalleryDropHandler(showToast);
     initGalleryProgress();
+    if (isDesktopHost()) window.addEventListener("keydown", suppressShortcutRepeat, true);
     try {
       const created = await createModernButton();
       if (!created) {

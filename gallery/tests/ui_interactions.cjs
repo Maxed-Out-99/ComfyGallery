@@ -74,6 +74,33 @@ async function main() {
         assert.equal(slots[1].a, a);
         assert.equal(state.dragPayload, null);
 
+        // Two videos dropped on the same half must still complete the pair.
+        mode = 'compare';
+        const videoA = { name: 'synthetic-a.mp4', kind: 'video' };
+        const videoB = { name: 'synthetic-b.mp4', kind: 'video' };
+        const compareTarget = {
+            dataset: { slot: '-1' }, classList: node.classList,
+            closest() { return this; }, querySelector() { return null; },
+            getBoundingClientRect() { return { left: 0, width: 100 }; },
+        };
+        const dropVideo = (item, x) => {
+            state.dragPayload = { items: [item] };
+            handlers.drop({ target: compareTarget, clientX: x, preventDefault() {} });
+        };
+        for (const x of [20, 80]) {
+            compareSlot = { a: null, b: null, split: .5 };
+            dropVideo(videoA, x);
+            assert.equal(compareDropSide(compareSlot, x > 50, true), x < 50,
+                'hover points to the vacant side');
+            dropVideo(videoB, x);
+            assert.ok(compareSlot.a && compareSlot.b);
+            assert.ok(slotHtml(compareSlot, -1, { isCompareStage: true }).includes('data-wipe'));
+            dropVideo(c, x);
+            assert.equal(x > 50 ? compareSlot.b : compareSlot.a, c,
+                'once full, the hovered side can be replaced');
+        }
+        mode = 'multi';
+
         // Freeform insertions move a whole panel, including a comparison pair.
         slots = [{ a, b: null, split: .5 }, { a: b, b: c, split: .3 }];
         insertFreeform({ workspaceSlot: 0 }, 1, true);
@@ -250,7 +277,43 @@ async function main() {
         isOpen = true; closeLightbox();
         assert.equal(exits, 1);
     `, { assert, api: { fileUrl: () => '/synthetic.png' }, document: { body: { style: {}, removeAttribute() {} } }, clearTimeout() {} });
-    console.log('PASS: collage packing/fit, Freeform reorder and preferences, gallery default migration, viewer scope, panel swaps/moves, Compare controls, fullscreen, masonry, and retained transforms.');
+    await vm.runInNewContext(moduleBody('ui/js/lightbox.js') + `
+    (async () => {
+        el.info = { classList: { toggle() {} } };
+        el.infoName = {}; el.metaFile = {}; el.metaMatches = {};
+        el.metaGen = { querySelectorAll: () => [], querySelector: () => null };
+        list = [{ name: 'synthetic.png', path: 'synthetic.png', category: 'output', ext: '.png' }];
+        index = 0;
+        api.getMetadata = async () => { throw Error('unavailable'); };
+        await renderInfoPanel(list[0]);
+        assert.ok(el.metaGen.innerHTML.includes('Couldn’t read generation metadata.'));
+
+        api.getMetadata = async () => ({ has_prompt: false, has_workflow: false });
+        await renderInfoPanel(list[0]);
+        assert.ok(el.metaGen.innerHTML.includes('No generation metadata embedded in this file.'));
+
+        metaCache.clear();
+        api.getMetadata = async () => ({
+            has_prompt: true, has_workflow: true, prompt: '<synthetic>',
+            negative_prompt_unresolved: true,
+        });
+        await renderInfoPanel(list[0]);
+        assert.ok(el.metaGen.innerHTML.includes('<pre>&lt;synthetic&gt;</pre>'));
+        assert.ok(el.metaGen.innerHTML.includes('data-copy="prompt"'));
+        assert.ok(el.metaGen.innerHTML.includes('<h4>Negative prompt</h4><div class="meta-empty">Couldn’t resolve'));
+        assert.ok(!el.metaGen.innerHTML.includes('data-copy="negative"'));
+        assert.ok(el.metaGen.innerHTML.includes('data-workflow'));
+
+        metaCache.clear();
+        api.getMetadata = async () => ({ has_workflow: true, prompt_unresolved: true });
+        await renderInfoPanel(list[0]);
+        assert.ok(el.metaGen.innerHTML.includes('<h4>Prompt</h4><div class="meta-empty">Couldn’t resolve'));
+        assert.ok(!el.metaGen.innerHTML.includes('<h4>Negative prompt</h4>'));
+    })();`, {
+        assert, api: {}, document: { body: { hasAttribute: () => true } },
+        itemKey: (item) => item.path, escapeHtml: (text) => text.replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+    });
+    console.log('PASS: collage packing/fit, Freeform reorder and preferences, gallery default migration, viewer scope, panel swaps/moves, Compare controls, fullscreen, masonry, retained transforms, and prompt metadata states.');
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

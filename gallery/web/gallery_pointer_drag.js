@@ -1,4 +1,5 @@
 import { app } from "../../scripts/app.js";
+import { galleryDragEvent, galleryFileTransfer, galleryImageType, galleryNodeElement } from "./gallery_node_drop.js";
 
 // Electron's native drag routing between an out-of-process iframe and its
 // host can reject a drop before JS receives it. Embedded drags use pointer
@@ -20,17 +21,30 @@ export function beginGalleryPointerDrag({ frame, items, x, y, send, onDrop }) {
   document.body.appendChild(layer);
   let finished = false;
   let insideFrame = false;
+  let hovered = null;
+  // Native hover only needs the file names and MIME types. Fetch the actual
+  // bytes if the user releases over a node.
+  const hoverTransfer = items.every(galleryImageType)
+    ? galleryFileTransfer(items.map((item) => new File([], item.name, { type: galleryImageType(item) })))
+    : null;
 
   function targetAt(clientX, clientY) {
     layer.style.pointerEvents = "none";
     const target = document.elementFromPoint(clientX, clientY);
     layer.style.pointerEvents = "";
-    if (target === frame) return "gallery";
-    if (target?.closest("#comfygallery-desktop-view, [role=dialog]")) return "other";
+    if (target === frame) return { kind: "gallery" };
+    if (target?.closest("#comfygallery-desktop-view, [role=dialog]")) return { kind: "other" };
     const canvas = app.canvas?.canvas || app.canvasEl;
     const rect = canvas?.getBoundingClientRect();
-    return rect && clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
-      ? "workflow" : "other";
+    if (!rect || clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
+      return { kind: "other" };
+    }
+    return { kind: "workflow", target, hover: galleryNodeElement(target) || (target === canvas ? canvas : null) };
+  }
+  function updateHover(next, point) {
+    if (hovered && hovered !== next) hovered.dispatchEvent(galleryDragEvent("dragleave", point, hoverTransfer));
+    hovered = next;
+    hovered?.dispatchEvent(galleryDragEvent("dragover", point, hoverTransfer));
   }
   function coordinates(clientX, clientY) {
     const rect = frame.getBoundingClientRect();
@@ -38,8 +52,16 @@ export function beginGalleryPointerDrag({ frame, items, x, y, send, onDrop }) {
   }
   function move(event) {
     if (finished) return;
-    if ((event.buttons & 2) || event.buttons === 0) { finish(); return; }
-    const target = targetAt(event.clientX, event.clientY);
+    if (event.buttons & 2) { finish(); return; }
+    // A release may first be observed as a move with no buttons held.
+    // Commit at that position before cleaning up; a later pointerup is a no-op.
+    if (event.buttons === 0) {
+      release({ button: 0, clientX: event.clientX, clientY: event.clientY,
+        preventDefault() {}, stopImmediatePropagation() {} });
+      return;
+    }
+    const { kind: target, hover } = targetAt(event.clientX, event.clientY);
+    if (hoverTransfer) updateHover(hover ?? null, { x: event.clientX, y: event.clientY });
     ghost.style.left = `${Math.max(8, Math.min(window.innerWidth - 300, event.clientX + 14))}px`;
     ghost.style.top = `${Math.max(8, Math.min(window.innerHeight - 40, event.clientY + 14))}px`;
     ghost.textContent = target === "workflow" ? "Release to open in ComfyUI" : items.length === 1 ? items[0].name : `${items.length} items`;
@@ -51,6 +73,7 @@ export function beginGalleryPointerDrag({ frame, items, x, y, send, onDrop }) {
   function finish() {
     if (finished) return;
     finished = true;
+    updateHover(null, { x: -1, y: -1 });
     events.abort();
     layer.remove();
     send("drag-finish");
@@ -59,11 +82,11 @@ export function beginGalleryPointerDrag({ frame, items, x, y, send, onDrop }) {
     if (finished || event.button !== 0) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const target = targetAt(event.clientX, event.clientY);
-    if (target === "gallery") send("drag-drop", coordinates(event.clientX, event.clientY));
-    const point = { x: event.clientX, y: event.clientY };
+    const { kind, target } = targetAt(event.clientX, event.clientY);
+    if (kind === "gallery") send("drag-drop", coordinates(event.clientX, event.clientY));
+    const point = { x: event.clientX, y: event.clientY, target };
     finish();
-    if (target === "workflow") onDrop(items, point);
+    if (kind === "workflow") onDrop(items, point);
   }
   window.addEventListener("pointermove", move, { capture: true, signal });
   window.addEventListener("pointerup", release, { capture: true, signal });

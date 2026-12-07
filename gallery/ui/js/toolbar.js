@@ -3,8 +3,8 @@
 
 import { state, prefs, setPref, emit, rootLabel } from "./state.js";
 import * as api from "./api.js";
-import { $, toast, confirmDialog, toggleShortcuts, escapeHtml } from "./ui.js";
-import { applyView, applyLayoutPref, applyThumbSizePref } from "./grid.js";
+import { $, toast, confirmDialog, promptDialog, toggleShortcuts, escapeHtml } from "./ui.js";
+import { applyView, applyLayoutPref, applyThumbSizePref, renderBreadcrumbs } from "./grid.js";
 
 export function initToolbar() {
     const topbar = $("#topbar");
@@ -170,6 +170,13 @@ function initRootSwitcher() {
     });
 
     dropdown.addEventListener("click", async (event) => {
+        const edit = event.target.closest("[data-edit-label]");
+        if (edit) {
+            setRootDropdownOpen(false);
+            button.focus();
+            await editFolderLabel(edit.dataset.editLabel);
+            return;
+        }
         const remove = event.target.closest("[data-remove]");
         if (remove) {
             event.stopPropagation();
@@ -204,13 +211,23 @@ export function renderCategoryTabs() {
     $("#root-button-label").textContent = rootLabel(state.category) || "Folders";
 
     const rows = roots.map((root) => `
-        <button class="menu-item root-item${root.name === state.category ? " active" : ""}"
-                data-category="${escapeHtml(root.name)}" title="${escapeHtml(root.path)}">
-            <span class="root-item-name">${escapeHtml(root.label)}</span>
-            ${root.custom ? `<span class="root-item-remove" role="button" tabindex="0"
+        <div class="root-item${root.name === state.category ? " active" : ""}">
+            <button class="root-item-select" type="button"
+                    data-category="${escapeHtml(root.name)}" title="${escapeHtml(root.path)}">
+                <span class="root-item-name">${escapeHtml(root.label)}</span>
+            </button>
+            <button class="root-item-action" type="button" data-edit-label="${escapeHtml(root.name)}"
+                    aria-label="Edit display name for ${escapeHtml(root.label)}" title="Edit display name">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m16 4 4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z"/>
+                </svg>
+            </button>
+            ${root.custom ? `<button class="root-item-action root-item-remove" type="button"
                     data-remove="${escapeHtml(root.name)}"
-                    title="Remove from the gallery (keeps the files)">&#10005;</span>` : ""}
-        </button>
+                    aria-label="Remove ${escapeHtml(root.label)} from the gallery"
+                    title="Remove from the gallery (keeps the files)">&#10005;</button>` : ""}
+        </div>
     `).join("");
 
     $("#root-dropdown").innerHTML = `
@@ -222,7 +239,7 @@ export function renderCategoryTabs() {
         </button>`;
 }
 
-// --- add / remove folders ---------------------------------------------
+// --- manage folders ---------------------------------------------------
 
 function initFolderDialog() {
     $("#folder-browse").addEventListener("click", browseForFolder);
@@ -325,6 +342,31 @@ async function submitFolderDialog() {
         setFolderError(String(err.message || err));
     } finally {
         addButton.disabled = false;
+    }
+}
+
+async function editFolderLabel(name) {
+    const currentLabel = rootLabel(name);
+    const label = await promptDialog({
+        title: "Edit folder display name",
+        label: "Show as",
+        value: currentLabel,
+    });
+    if (label === null || label === currentLabel) return;
+    if (!label) {
+        toast("Enter a display name.", "error");
+        return;
+    }
+
+    try {
+        const result = await api.renameFolderLabel(name, label);
+        state.config = result.config;
+        renderCategoryTabs();
+        setSearchScopeHint();
+        renderBreadcrumbs();
+        toast(`Folder now shown as “${rootLabel(name)}”`, "success");
+    } catch (err) {
+        toast(String(err.message || err), "error");
     }
 }
 

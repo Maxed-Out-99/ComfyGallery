@@ -23,6 +23,83 @@ class Request:
 
 
 class FolderActionsTest(unittest.TestCase):
+    def test_root_aliases_preserve_category_keys_and_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            built_in = parent / "output"
+            custom = parent / "custom"
+            built_in.mkdir()
+            custom.mkdir()
+            settings_path = parent / "settings.json"
+            settings_path.write_text(json.dumps({
+                "version": 1,
+                "folders": [{"path": str(custom), "label": "Original"}],
+            }), encoding="utf-8")
+            config = GalleryConfig(
+                media_paths=[str(built_in)],
+                cache_dir=str(parent / "cache"),
+                settings_path=str(settings_path),
+            )
+            server = GalleryServer(config)
+            expected_paths = server.library.roots.copy()
+            expected_names = ["output", "Original"]
+            self.assertEqual(list(expected_paths), expected_names)
+
+            for name in expected_names:
+                response = asyncio.run(server.api_rename_folder(Request({
+                    "name": name, "label": "  Favorite folders  ",
+                })))
+                self.assertEqual(response.status, 200)
+                updated = json.loads(response.text)["config"]
+                self.assertEqual(updated["categories"], expected_names)
+                self.assertEqual(
+                    [(root["name"], root["path"], root["custom"]) for root in updated["roots"]],
+                    [(key, path, key == "Original") for key, path in expected_paths.items()],
+                )
+                display_names = {root["name"]: root["label"] for root in updated["roots"]}
+                self.assertEqual(display_names[name], "Favorite folders")
+
+            reloaded = GalleryServer(config)
+            self.assertEqual(reloaded.library.roots, expected_paths)
+            self.assertEqual(reloaded.library.labels, dict.fromkeys(expected_names, "Favorite folders"))
+            removed = asyncio.run(reloaded.api_remove_folder(Request({"name": "Original"})))
+            self.assertEqual(removed.status, 200)
+            self.assertTrue(custom.is_dir())
+            reloaded = GalleryServer(config)
+            self.assertEqual(reloaded.library.categories(), ["output"])
+            self.assertEqual(reloaded.library.labels["output"], "Favorite folders")
+            self.assertEqual(list(reloaded.settings.folder_labels.values()), ["Favorite folders"])
+
+    def test_root_alias_validation_and_failed_save(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            root = parent / "media"
+            root.mkdir()
+            settings_path = parent / "settings.json"
+            server = GalleryServer(GalleryConfig(
+                media_paths=[str(root)],
+                cache_dir=str(parent / "cache"),
+                settings_path=str(settings_path),
+            ))
+            category = server.library.categories()[0]
+            valid = {"name": category, "label": "Favorite folder"}
+            cases = [
+                (Request(valid, {"Origin": "https://other.invalid"}), 403),
+                (Request({**valid, "label": "   "}), 400),
+                (Request({**valid, "label": []}), 400),
+                (Request({**valid, "name": "missing"}), 404),
+            ]
+            for request, status in cases:
+                with self.subTest(status=status, payload=request.payload):
+                    self.assertEqual(asyncio.run(server.api_rename_folder(request)).status, status)
+            self.assertFalse(settings_path.exists())
+
+            settings_path.mkdir()  # A directory cannot be replaced by the settings file.
+            response = asyncio.run(server.api_rename_folder(Request(valid)))
+            self.assertEqual(response.status, 500)
+            self.assertEqual(server.library.labels[category], "Media")
+            self.assertFalse(server.settings.folder_labels)
+
     def test_rename_and_recursive_delete_are_confined_to_subfolders(self):
         with tempfile.TemporaryDirectory() as temporary:
             parent = Path(temporary)

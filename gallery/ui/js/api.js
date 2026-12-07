@@ -99,6 +99,10 @@ export function addFolder(path, label) {
     return postJson("/api/folders/add", { path, label });
 }
 
+export function renameFolderLabel(name, label) {
+    return postJson("/api/folders/rename", { name, label });
+}
+
 export function removeFolder(name) {
     return postJson("/api/folders/remove", { name });
 }

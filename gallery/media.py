@@ -105,9 +105,8 @@ def default_label(path):
 class MediaLibrary:
     """A set of named media roots ("categories") with safe path resolution.
 
-    Roots added by the user from the UI are marked custom: they can be renamed
-    and removed, while the ones passed on the command line (ComfyUI's own
-    output/input) are fixed for the lifetime of the process."""
+    All roots have editable display labels. Roots added from the UI are marked
+    custom and can also be removed."""
 
     def __init__(self, roots):
         self.roots = {}
@@ -137,9 +136,8 @@ class MediaLibrary:
         if "/" in label or "\\" in label:
             return None, "A folder name can't contain slashes."
 
-        # The name doubles as the key used in URLs, so it has to be unique;
-        # the display label only differs for ComfyUI's own output/input, which
-        # read better capitalised than the raw folder name.
+        # The initial name becomes the unique key used in URLs. Display labels
+        # can be edited later without changing that key.
         name = label or default_label(root)
         if name in self.roots:
             return None, f"There's already a folder called “{name}”. Pick another name."

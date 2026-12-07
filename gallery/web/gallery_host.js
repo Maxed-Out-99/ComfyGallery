@@ -1,4 +1,4 @@
-import { createGalleryProgress } from "./gallery_progress.js";
+import { subscribeGalleryProgress } from "./gallery_progress.js";
 import { beginGalleryPointerDrag } from "./gallery_pointer_drag.js";
 
 export function isDesktopHost() {
@@ -12,6 +12,8 @@ const STYLE_ID = "comfygallery-desktop-style";
 const CHANNEL = "comfygallery-host";
 const GEOMETRY_KEY = "comfygallery.desktop-layout";
 const SNAP_DISTANCE = 48;
+const MIN_PANEL_WIDTH = 600;
+const TOP_GAP = 6;
 let activeView = null;
 let embeddedDrag = null;
 const browserGalleries = new WeakMap();
@@ -55,6 +57,10 @@ export function clearDesktopDragItems() {
   embeddedDrag = null;
 }
 
+export function minimizeDesktopGallery() {
+  return activeView?.minimize() ?? false;
+}
+
 export function normalizeGalleryItems(items, origin) {
   if (!Array.isArray(items) || !items.length) return null;
   const normalized = [];
@@ -95,7 +101,6 @@ html.comfygallery-host-open rgthree-progress-bar {
 }
 #${HOST_ID} {
   position: fixed;
-  top: 0;
   right: 0;
   bottom: 0;
   z-index: 1000;
@@ -106,6 +111,19 @@ html.comfygallery-host-open rgthree-progress-bar {
   color: var(--fg-color, #eee);
   box-shadow: -2px 0 18px #0005;
 }
+#${HOST_ID}[inert] { visibility: hidden; }
+/* Let ComfyUI draw its notifications above the iframe while they are open. */
+html:has([data-testid="error-overlay"], [data-testid="queue-notification-banner"]) #${HOST_ID} {
+  z-index: 998;
+}
+.comfygallery-toolbar-connector {
+  position: fixed;
+  /* ComfyUI's graph chrome sits at 999. Keep its controls above this strip. */
+  z-index: 998;
+  pointer-events: none;
+  background: var(--comfy-menu-bg, #17191f);
+}
+.comfygallery-toolbar-connector[hidden] { display: none; }
 #${HOST_ID} .comfygallery-host-content { position: relative; flex: 1; min-height: 0; }
 #${HOST_ID} iframe { display: block; width: 100%; height: 100%; border: 0; }
 #${HOST_ID} .comfygallery-resizer {
@@ -120,7 +138,8 @@ html.comfygallery-host-open rgthree-progress-bar {
 }
 #${HOST_ID} .comfygallery-resizer.right { left: auto; right: -5px; }
 #${HOST_ID}[data-full="true"] .comfygallery-resizer.right { left: auto; right: 0; }
-#${HOST_ID}:not([data-full="true"]) .comfygallery-resizer { cursor: grab; }
+#${HOST_ID}[data-full="false"][data-side="left"] .comfygallery-resizer.left,
+#${HOST_ID}[data-full="false"][data-side="right"] .comfygallery-resizer.right { cursor: grab; }
 #${HOST_ID}[data-full="true"] .comfygallery-resizer { left: 0; width: 6px; }
 #${HOST_ID} .comfygallery-resizer::after {
   content: "";
@@ -179,28 +198,32 @@ html.comfygallery-host-open rgthree-progress-bar {
   document.head.appendChild(style);
 }
 
-export function openDesktopGallery(url) {
-  if (activeView) {
-    activeView.frame.focus();
+export function openDesktopGallery(url, { reload = false, getShortcut = () => null, onViewChange } = {}) {
+  const frameUrl = new URL(url);
+  frameUrl.searchParams.set("comfygalleryHost", location.origin);
+  if (!reload && activeView?.url === frameUrl.href) {
+    activeView.show();
     return;
   }
+  activeView?.close();
   injectStyles();
   const geometry = readGeometry();
-  const previousFocus = document.activeElement;
+  let previousFocus = document.activeElement;
   const listeners = new AbortController();
   const { signal } = listeners;
   const host = document.createElement("section");
   host.id = HOST_ID;
   host.setAttribute("aria-label", "ComfyGallery");
-  const progress = createGalleryProgress();
+  const connector = document.createElement("div");
+  connector.className = "comfygallery-toolbar-connector";
+  connector.setAttribute("aria-hidden", "true");
+  connector.hidden = true;
   const content = document.createElement("div");
   content.className = "comfygallery-host-content";
   const frame = document.createElement("iframe");
   frame.title = "ComfyGallery media browser";
   frame.allow = "fullscreen; autoplay; clipboard-write";
   frame.allowFullscreen = true;
-  const frameUrl = new URL(url);
-  frameUrl.searchParams.set("comfygalleryHost", location.origin);
   frame.src = frameUrl.href;
   const loading = document.createElement("div");
   loading.className = "comfygallery-host-loading";
@@ -218,25 +241,31 @@ export function openDesktopGallery(url) {
   resizer.setAttribute("role", "separator");
   resizer.setAttribute("aria-orientation", "vertical");
   resizer.setAttribute("aria-label", "Resize gallery");
-  resizer.setAttribute("aria-valuemin", "0");
   resizer.setAttribute("aria-valuemax", "100");
-  resizer.title = "Drag to resize from the left. Drag to the screen edge to expand.";
   const rightResizer = document.createElement("div");
   rightResizer.className = "comfygallery-resizer right";
   rightResizer.tabIndex = 0;
   rightResizer.setAttribute("role", "separator");
   rightResizer.setAttribute("aria-orientation", "vertical");
   rightResizer.setAttribute("aria-label", "Resize gallery from right edge");
-  rightResizer.setAttribute("aria-valuemin", "0");
   rightResizer.setAttribute("aria-valuemax", "100");
-  rightResizer.title = "Drag to resize from the right or dock Gallery on the left.";
-  host.append(progress.element, content, resizer, rightResizer);
+  host.append(content, resizer, rightResizer);
 
   let width = window.innerWidth * (geometry.docked ? geometry.fraction : 1);
   let resize = null;
   let ready = false;
+  let progress;
+  const unsubscribeProgress = subscribeGalleryProgress((next) => {
+    progress = next;
+    if (ready) send("progress", progress);
+  });
   let cancelPointerDrag = null;
   let lastSentDocked = null;
+  let canvasGutter = null;
+  let actionBar = null;
+  let workflowTabs = null;
+  let legacyTop = null;
+  const topObserver = new ResizeObserver(updateTop);
   const loadingTimeout = setTimeout(() => {
     if (!ready) status.textContent = "Gallery did not finish loading. Close it, refresh ComfyUI, and try again.";
   }, 15000);
@@ -244,20 +273,44 @@ export function openDesktopGallery(url) {
   function send(type, detail = {}) {
     frame.contentWindow?.postMessage({ channel: CHANNEL, type, ...detail }, frameUrl.origin);
   }
+  function updateTop() {
+    // Use the permanent action row. The canvas gutter sits below the error
+    // and queue notifications too, so its top can jump when they appear.
+    const actions = actionBar?.getBoundingClientRect();
+    let bottom = actions ? actions.bottom : canvasGutter?.getBoundingClientRect().top ?? 0;
+    const tabs = workflowTabs?.getBoundingClientRect();
+    const legacy = legacyTop?.getBoundingClientRect();
+    const hasTabs = tabs && tabs.bottom > tabs.top;
+    if (hasTabs) bottom = Math.max(bottom, tabs.bottom);
+    if (legacy && legacy.bottom > legacy.top) bottom = Math.max(bottom, legacy.bottom);
+    const panelTop = Math.ceil(bottom) + TOP_GAP;
+    host.style.top = `${panelTop}px`;
+    connector.hidden = host.inert || !hasTabs;
+    if (hasTabs) {
+      connector.style.top = `${tabs.bottom}px`;
+      connector.style.height = `${panelTop - tabs.bottom}px`;
+    }
+  }
+  function positionPanel(left, right) {
+    host.style.left = connector.style.left = left;
+    host.style.right = connector.style.right = right;
+  }
   function updateWidth(next) {
-    width = Math.max(0, Math.min(window.innerWidth, next));
+    const minimum = Math.min(MIN_PANEL_WIDTH, window.innerWidth);
+    width = Math.max(minimum, Math.min(window.innerWidth, next));
     const full = width >= window.innerWidth - 1;
-    host.style.width = `${width}px`;
+    host.style.width = connector.style.width = `${width}px`;
     host.dataset.full = String(full);
     host.dataset.side = geometry.side;
-    host.style.left = geometry.side === "left" ? "0" : "auto";
-    host.style.right = geometry.side === "right" ? "0" : "auto";
+    positionPanel(geometry.side === "left" ? "0" : "auto", geometry.side === "right" ? "0" : "auto");
     const percent = Math.round(width / window.innerWidth * 100);
-    for (const handle of [resizer, rightResizer]) {
+    for (const [handle, side] of [[resizer, "right"], [rightResizer, "left"]]) {
+      handle.setAttribute("aria-valuemin", String(Math.round(minimum / window.innerWidth * 100)));
       handle.setAttribute("aria-valuenow", String(percent));
       handle.setAttribute("aria-valuetext", `Gallery width ${percent}%`);
-      handle.title = full ? "Drag to resize Gallery; double-click to dock"
-        : "Drag to move Gallery; Alt-drag to resize; double-click to expand";
+      handle.title = full ? "Drag to resize Gallery. Double-click to dock."
+        : side === geometry.side ? "Drag to resize Gallery. Alt-drag to move. Double-click to expand."
+        : "Drag to move Gallery. Double-click to expand.";
     }
     if (ready && lastSentDocked !== !full) {
       lastSentDocked = !full;
@@ -276,17 +329,57 @@ export function openDesktopGallery(url) {
     shield.remove();
     if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
   }
-  function close() {
+  function resetInteraction() {
     cancelPointerDrag?.();
     endResize();
+    clearDesktopDragItems();
+    topObserver.disconnect();
+    document.documentElement.classList.remove("comfygallery-host-open");
+    if (previousFocus?.isConnected) previousFocus.focus();
+  }
+  function minimize() {
+    if (host.inert) return false;
+    // Leave the iframe laid out so scrolling and the current view survive.
+    host.inert = true;
+    connector.hidden = true;
+    send("minimized");
+    resetInteraction();
+    onViewChange?.("minimized");
+    return true;
+  }
+  function show() {
+    if (host.inert) previousFocus = document.activeElement;
+    host.inert = false;
+    document.documentElement.classList.add("comfygallery-host-open");
+    topObserver.disconnect();
+    canvasGutter = document.querySelector('[data-testid="graph-canvas-gutter"]');
+    actionBar = document.querySelector('[data-testid="top-menu-actionbars"]');
+    workflowTabs = document.querySelector('[data-testid="topbar-workflow-tabs"]');
+    legacyTop = document.getElementById("comfyui-body-top");
+    for (const element of [actionBar ?? canvasGutter, workflowTabs, legacyTop]) {
+      if (element) topObserver.observe(element);
+    }
+    updateTop();
+    onViewChange?.("open");
+    if (ready) {
+      send("shortcut", { combo: getShortcut() });
+      frame.focus();
+    }
+  }
+  function close() {
+    resetInteraction();
     listeners.abort();
     clearTimeout(loadingTimeout);
-    clearDesktopDragItems();
-    progress.destroy();
+    unsubscribeProgress();
+    connector.remove();
     host.remove();
-    document.documentElement.classList.remove("comfygallery-host-open");
     activeView = null;
-    if (previousFocus?.isConnected) previousFocus.focus();
+    onViewChange?.("closed");
+  }
+  async function stopServer() {
+    const response = await fetch(new URL("/api/shutdown", frameUrl), { method: "POST" });
+    if (!response.ok) throw new Error(`Could not stop the gallery server (HTTP ${response.status}).`);
+    if (host.isConnected) close();
   }
   function commitWidth(next) {
     if (next <= SNAP_DISTANCE) {
@@ -301,12 +394,16 @@ export function openDesktopGallery(url) {
     remember();
   }
 
+  const connect = () => send("connect", {
+    docked: width < window.innerWidth - 1,
+    combo: getShortcut(),
+  });
   closeFallback.addEventListener("click", close, { signal });
   frame.addEventListener("load", () => {
     ready = false;
     lastSentDocked = null;
     clearDesktopDragItems();
-    send("connect", { docked: width < window.innerWidth - 1 });
+    connect();
   }, { signal });
   window.addEventListener("message", (event) => {
     if (event.source !== frame.contentWindow || event.origin !== frameUrl.origin) return;
@@ -315,10 +412,12 @@ export function openDesktopGallery(url) {
     if (data.type === "ready") {
       ready = true;
       updateWidth(width);
+      send("progress", progress);
       clearTimeout(loadingTimeout);
       loading.hidden = true;
-      frame.focus();
-    } else if (data.type === "hello") send("connect", { docked: width < window.innerWidth - 1 });
+      if (!host.inert) frame.focus();
+    } else if (data.type === "hello") connect();
+    else if (data.type === "shortcut-focus") send("shortcut", { combo: getShortcut() });
     else if (data.type === "open-workflow") {
       openRequestedWorkflow(data, frameUrl.origin, (type, result) => {
         send(type, result);
@@ -336,13 +435,10 @@ export function openDesktopGallery(url) {
     else if (data.type === "pointer-drag-release") cancelPointerDrag?.release(data);
     else if (data.type === "pointer-drag-cancel") cancelPointerDrag?.();
     else if (data.type === "toggle-dock") toggleDock();
+    else if (data.type === "minimize") minimize();
     else if (data.type === "close") close();
     else if (data.type === "stop-server") {
-      fetch(new URL("/api/shutdown", frameUrl), { method: "POST" })
-        .then((response) => {
-          if (!response.ok) throw new Error(`Could not stop the gallery server (HTTP ${response.status}).`);
-          close();
-        })
+      stopServer()
         .catch((error) => send("stop-error", { error: error.message || String(error) }));
     }
     else if (data.type === "drag-start") {
@@ -364,8 +460,7 @@ export function openDesktopGallery(url) {
       geometry.side = left === 0 ? "left" : "right";
       updateWidth(resize.startWidth);
     } else {
-      host.style.left = `${left}px`;
-      host.style.right = "auto";
+      positionPanel(`${left}px`, "auto");
     }
     resize.hint.hidden = !nearDestination;
     resize.hint.textContent = `Docked on the ${geometry.side}`;
@@ -383,7 +478,7 @@ export function openDesktopGallery(url) {
       hint.hidden = true;
       shield.appendChild(hint);
       document.body.appendChild(shield);
-      const moving = width < window.innerWidth - 1 && !event.altKey;
+      const moving = width < window.innerWidth - 1 && (side !== geometry.side || event.altKey);
       resize = { pointerId: event.pointerId, startWidth: width, startSide: geometry.side, side, handle, shield, hint,
         moving, startX: event.clientX, startLeft: geometry.side === "left" ? 0 : window.innerWidth - width };
       if (moving) shield.style.cursor = "grabbing";
@@ -454,11 +549,12 @@ export function openDesktopGallery(url) {
   rightResizer.addEventListener("dblclick", toggleDock, { signal });
   window.addEventListener("resize", () => {
     cancelResize();
+    updateTop();
     updateWidth(window.innerWidth * (geometry.docked ? geometry.fraction : 1));
   }, { signal });
 
   updateWidth(width);
-  activeView = { frame };
-  document.documentElement.classList.add("comfygallery-host-open");
-  document.body.appendChild(host);
+  activeView = { url: frameUrl.href, show, minimize, close };
+  document.body.append(connector, host);
+  show();
 }

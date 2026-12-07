@@ -10,7 +10,9 @@
 <body>
 
     <header id="topbar">
-        <div class="topbar-row">
+        <div id="host-job-status" role="progressbar" aria-label="Workflow execution"
+             aria-valuemin="0" aria-valuemax="100" hidden></div>
+        <div class="topbar-row" id="gallery-toolbar">
             <a class="brand" href="#/" title="ComfyGallery home">
                 C<span class="brand-dot">&#10687;</span>mfy<span class="brand-light">Gallery</span>
             </a>
@@ -261,7 +263,7 @@
         </div>
     </dialog>
 
-    <dialog id="prompt-dialog">
+    <dialog id="prompt-dialog" aria-labelledby="prompt-title">
         <h3 id="prompt-title">Rename folder</h3>
         <label class="field-label" for="prompt-input" id="prompt-label">Name</label>
         <input id="prompt-input" type="text" spellcheck="false" autocomplete="off">
